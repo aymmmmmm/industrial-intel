@@ -1,0 +1,96 @@
+<view class="head"><view class="h1">{{title}}</view></view
+><page-state
+  loading="{{loading}}"
+  has-content="{{hasContent}}"
+  error="{{error}}"
+  auth-required="{{authRequired}}"
+  bindretry="retry"
+/><view wx:if="{{!authRequired && hasContent}}" class="stack"
+  ><block wx:if="{{kind === 'favorites' || kind === 'history'}}"
+    ><article-card wx:for="{{items}}" wx:key="id" article="{{item}}" /><view
+      wx:if="{{!items.length}}"
+      class="empty"
+      ><view
+        >{{kind === 'favorites' ? '还没有可阅读的收藏' :
+        '还没有阅读记录'}}</view
+      ><button class="secondary empty-action" bindtap="browseTopics">
+        浏览专题文章
+      </button></view
+    ><button wx:if="{{items.length < total}}" class="end" bindtap="loadMore">
+      {{pageLoading ? '正在加载…' : '加载更多'}}
+    </button></block
+  ><block wx:elif="{{kind === 'follows'}}"
+    ><view wx:for="{{topics}}" wx:key="id" class="panel row"
+      ><button class="topic-entry" data-id="{{item.id}}" bindtap="openTopic">
+        <view class="topic-name">{{item.name}}</view
+        ><view class="meta">{{item.count}} 篇文章</view></button
+      ><button
+        class="follow"
+        disabled="{{!!followingId}}"
+        data-id="{{item.id}}"
+        bindtap="follow"
+      >
+        {{followingId === item.id ? '保存中…' : '取消关注'}}
+      </button></view
+    ><view wx:if="{{!topics.length}}" class="empty"
+      ><view>还没有关注专题</view
+      ><button class="secondary empty-action" bindtap="browseTopics">
+        发现专题
+      </button></view
+    ></block
+  ><view wx:elif="{{kind === 'notifications' && prefs}}" class="panel"
+    ><view class="meta">{{channel.message}}</view
+    ><button
+      wx:if="{{channel.configured && !channel.bound}}"
+      disabled="{{saving}}"
+      bindtap="bindWechat"
+    >
+      绑定当前微信
+    </button>
+    <view wx:if="{{channel.bound}}" class="meta"
+      >已绑定微信。开启偏好后仍需单次订阅授权。</view
+    >
+    <view wx:for="{{['daily','weekly','major']}}" wx:key="*this">
+      <button
+        wx:if="{{subscriptions[item] && prefs[item]}}"
+        disabled="{{saving}}"
+        data-kind="{{item}}"
+        bindtap="subscribe"
+      >
+        订阅一次{{item === 'daily' ? '日报' : item === 'weekly' ? '周报' :
+        '重要消息'}}（剩余 {{channel.grants[item] || 0}} 次）
+      </button>
+    </view>
+    <view class="menu"
+      ><text>每日摘要</text
+      ><switch
+        checked="{{prefs.daily}}"
+        disabled="{{saving}}"
+        data-key="daily"
+        bindchange="preference"
+        color="#1f5fd6" /></view
+    ><view class="menu"
+      ><text>重大消息</text
+      ><switch
+        checked="{{prefs.major}}"
+        disabled="{{saving}}"
+        data-key="major"
+        bindchange="preference"
+        color="#1f5fd6" /></view
+    ><view class="menu"
+      ><text>每周情报</text
+      ><switch
+        checked="{{prefs.weekly}}"
+        disabled="{{saving}}"
+        data-key="weekly"
+        bindchange="preference"
+        color="#1f5fd6" /></view></view
+  ><view wx:elif="{{kind === 'account' && member}}" class="panel"
+    ><view class="h2">{{member.display_name}}</view
+    ><view class="menu"><text>账号</text><text>{{member.username}}</text></view
+    ><view class="menu"
+      ><text>角色</text
+      ><text>{{member.role === 'admin' ? '管理员' : '阅读成员'}}</text></view
+    ><button class="primary" bindtap="changePassword">修改密码</button></view
+  ></view
+>

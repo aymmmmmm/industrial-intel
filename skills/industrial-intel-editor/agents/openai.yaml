@@ -1,0 +1,4 @@
+interface:
+  display_name: "工业情报解读与图解"
+  short_description: "从真实原文生成中文解读、行业洞察和有证据依据的简洁流程图草稿"
+  default_prompt: "使用 $industrial-intel-editor 解读这篇原文，生成中文解读与洞察，并在有助理解时附一张简图。"

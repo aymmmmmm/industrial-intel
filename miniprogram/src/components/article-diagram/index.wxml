@@ -1,0 +1,21 @@
+<view wx:if="{{graph}}" class="diagram">
+  <view class="diagram-title">{{graph.title}}</view>
+  <scroll-view wx:if="{{layout}}" scroll-x class="diagram-scroll" aria-label="{{graph.alt}}">
+    <view class="diagram-canvas" style="width:{{layout.width}}rpx;height:{{layout.height}}rpx">
+      <block wx:for="{{layout.edges}}" wx:key="id" wx:for-item="edge">
+        <view wx:for="{{edge.segments}}" wx:key="index" class="diagram-line {{edge.basis}} {{item.horizontal ? 'horizontal' : 'vertical'}}" style="left:{{item.x}}rpx;top:{{item.y}}rpx;width:{{item.width}}rpx;height:{{item.height}}rpx"></view>
+        <view class="diagram-arrow {{edge.basis}}" style="left:{{edge.arrowX - 7}}rpx;top:{{edge.arrowY - 10}}rpx"></view>
+        <view class="diagram-edge-label {{edge.basis}}" style="left:{{edge.labelX}}rpx;top:{{edge.labelY}}rpx;width:{{edge.labelWidth}}rpx;min-height:{{edge.labelHeight}}rpx">
+          <text wx:for="{{edge.lines}}" wx:key="index">{{item}}</text>
+        </view>
+      </block>
+      <view wx:for="{{layout.nodes}}" wx:key="id" class="diagram-node" style="left:{{item.x}}rpx;top:{{item.y}}rpx;width:{{item.width}}rpx;height:{{item.height}}rpx">
+        <text wx:for="{{item.lines}}" wx:key="index">{{item}}</text>
+      </view>
+    </view>
+  </scroll-view>
+  <view class="diagram-caption">{{graph.caption}}</view>
+  <view class="diagram-actions"><button bindtap="toggleText">{{showText ? '收起文字说明' : '文字说明'}}</button><button bindtap="toggleSources">{{showSources ? '收起原文依据' : '原文依据'}}</button></view>
+  <view wx:if="{{showText || !layout}}" class="diagram-alt">{{graph.alt}}</view>
+  <button wx:if="{{showSources}}" wx:for="{{sources}}" wx:key="id" class="diagram-citation" data-id="{{item.id}}" bindtap="source">↗ {{item.source_title}} · {{item.locator}}</button>
+</view>

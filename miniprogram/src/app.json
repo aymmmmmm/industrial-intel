@@ -1,0 +1,56 @@
+{
+  "pages": [
+    "pages/today/index",
+    "pages/topics/index",
+    "pages/weekly/index",
+    "pages/me/index",
+    "pages/article/index",
+    "pages/report/index",
+    "pages/topic/index",
+    "pages/personal/index",
+    "pages/login/index",
+    "pages/password/index"
+  ],
+  "window": {
+    "navigationBarTitleText": "工业情报",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f4f5f7",
+    "enablePullDownRefresh": true
+  },
+  "tabBar": {
+    "color": "#86909c",
+    "selectedColor": "#1f5fd6",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/today/index",
+        "text": "今日",
+        "iconPath": "assets/today-idle.png",
+        "selectedIconPath": "assets/today-active.png"
+      },
+      {
+        "pagePath": "pages/topics/index",
+        "text": "专题",
+        "iconPath": "assets/topics-idle.png",
+        "selectedIconPath": "assets/topics-active.png"
+      },
+      {
+        "pagePath": "pages/weekly/index",
+        "text": "周报",
+        "iconPath": "assets/weekly-idle.png",
+        "selectedIconPath": "assets/weekly-active.png"
+      },
+      {
+        "pagePath": "pages/me/index",
+        "text": "我的",
+        "iconPath": "assets/me-idle.png",
+        "selectedIconPath": "assets/me-active.png"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

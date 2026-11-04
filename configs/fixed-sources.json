@@ -1,0 +1,148 @@
+[
+  {
+    "name": "EMQ 设备智能体与工业 AI",
+    "enabled": true,
+    "config": {
+      "url": "https://www.emqx.com/zh/blog",
+      "adapter": "html",
+      "link_selector": "a[href^=\"/zh/blog/\"]:has(h2), a[href^=\"/zh/blog/\"]:has(h3)",
+      "allowed_path": "/zh/blog/",
+      "keywords": [
+        "Device Agent",
+        "工业 AI"
+      ],
+      "category": "agent",
+      "publisher": "EMQ",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Litmus 工业数据平台",
+    "enabled": true,
+    "config": {
+      "url": "https://litmus.io/updates",
+      "adapter": "html",
+      "link_selector": "a[href^=\"/blog/\"]",
+      "allowed_path": "/blog/",
+      "keywords": [],
+      "category": "platform",
+      "publisher": "Litmus",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Seeq 工业分析",
+    "enabled": true,
+    "config": {
+      "url": "https://www.seeq.com/resources/blog/",
+      "adapter": "html",
+      "link_selector": "a.card-result[href*=\"/resources/blog/\"]",
+      "allowed_path": "/resources/blog/",
+      "keywords": [],
+      "category": "analytics",
+      "publisher": "Seeq",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Siemens 工业智能体",
+    "enabled": true,
+    "config": {
+      "url": "https://press.siemens.com/global/en/press-search",
+      "adapter": "html",
+      "link_selector": ".views-field-title a[href*=\"/pressrelease/\"]",
+      "allowed_path": "/global/en/pressrelease/",
+      "keywords": [
+        "industrial AI",
+        "autonomous factories",
+        "digital twin",
+        "agent"
+      ],
+      "category": "agent",
+      "publisher": "Siemens",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "PHM Society 期刊目录",
+    "enabled": true,
+    "config": {
+      "url": "https://papers.phmsociety.org/index.php/ijphm/gateway/plugin/WebFeedGatewayPlugin/atom",
+      "adapter": "feed",
+      "link_selector": "",
+      "allowed_path": "/index.php/ijphm/article/view/",
+      "keywords": [
+        "vibration",
+        "bearing",
+        "prognostic",
+        "fault",
+        "remaining useful"
+      ],
+      "category": "phm",
+      "publisher": "International Journal of Prognostics and Health Management",
+      "nature": "abstract",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "arXiv 纯时序研究（检索）",
+    "enabled": true,
+    "config": {
+      "url": "https://arxiv.org/search/?query=%22time+series%22&searchtype=title&abstracts=show&order=-announced_date_first&size=50",
+      "adapter": "html",
+      "link_selector": "li.arxiv-result p.list-title a[href*=\"/abs/\"]",
+      "allowed_path": "/abs/",
+      "keywords": [
+        "time series",
+        "time-series"
+      ],
+      "category": "timeseries",
+      "publisher": "arXiv",
+      "nature": "abstract",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 1,
+      "max_entries": 10
+    }
+  },
+  {
+    "name": "arXiv 纯时序研究（订阅）",
+    "enabled": true,
+    "config": {
+      "url": "https://rss.arxiv.org/rss/cs.LG",
+      "adapter": "feed",
+      "link_selector": "",
+      "allowed_path": "/abs/",
+      "keywords": [
+        "time series",
+        "time-series"
+      ],
+      "category": "timeseries",
+      "publisher": "arXiv",
+      "nature": "abstract",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 1,
+      "max_entries": 100
+    }
+  }
+]

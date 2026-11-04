@@ -1,0 +1,284 @@
+"""Public keyword search produces review candidates, never auto-published articles."""
+
+import hashlib
+import json
+import re
+from datetime import timedelta
+from typing import Literal
+from urllib.parse import urlencode, parse_qs, urlsplit
+from xml.etree import ElementTree
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from .auth import require_admin
+from .content import audit
+from .db import get_db, SessionLocal
+from .extraction import canonical_url, download, ImportFailure
+from .models import DiscoverySearch, DiscoveryCandidate, ImportTask, Member, now
+from .schemas import StrictModel, Category
+from .paper_source import paper_identity
+from .worker import celery, dispatch
+
+router = APIRouter(prefix="/api/admin/discovery")
+
+
+class SearchInput(StrictModel):
+    query: str = Field(min_length=3, max_length=300)
+    category: Category
+    provider: Literal["gdelt", "bing", "google_news"] = "gdelt"
+    enabled: bool = True
+
+    @field_validator("query")
+    @classmethod
+    def meaningful(cls, value):
+        if len(value.strip()) < 3:
+            raise ValueError("关键词至少三个字符")
+        return value.strip()
+
+
+@router.get("")
+def overview(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    return {
+        "searches": [
+            {
+                k: getattr(s, k)
+                for k in (
+                    "id",
+                    "query",
+                    "category",
+                    "provider",
+                    "enabled",
+                    "status",
+                    "error",
+                    "checked_at",
+                    "next_check_at",
+                )
+            }
+            for s in db.scalars(select(DiscoverySearch).order_by(DiscoverySearch.created_at))
+        ],
+        "candidates": [
+            {
+                k: getattr(c, k)
+                for k in (
+                    "id",
+                    "search_id",
+                    "url",
+                    "title",
+                    "listed_date",
+                    "status",
+                    "original_url",
+                    "import_id",
+                    "created_at",
+                )
+            }
+            for c in db.scalars(
+                select(DiscoveryCandidate).order_by(DiscoveryCandidate.created_at.desc()).limit(100)
+            )
+        ],
+    }
+
+
+@router.post("/searches", status_code=201)
+def create(data: SearchInput, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    s = DiscoverySearch(**data.model_dump(), requested_by=member.id)
+    db.add(s)
+    db.flush()
+    audit(db, member, "discovery.create", s.id)
+    db.commit()
+    return {"id": s.id}
+
+
+@router.put("/searches/{search_id}")
+def update(
+    search_id: str, data: SearchInput, member: Member = Depends(require_admin), db: Session = Depends(get_db)
+):
+    s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
+    if not s:
+        raise HTTPException(404, "搜索配置不存在")
+    if s.status == "processing":
+        raise HTTPException(409, "正在搜索，请完成后修改")
+    for k, v in data.model_dump().items():
+        setattr(s, k, v)
+    s.requested_by, s.next_check_at = member.id, now()
+    audit(db, member, "discovery.update", s.id)
+    db.commit()
+    return {"id": s.id}
+
+
+@router.post("/searches/{search_id}/check", status_code=202)
+def check(search_id: str, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
+    if not s or not s.enabled:
+        raise HTTPException(409, "搜索配置不存在或已暂停")
+    if s.status == "processing" or (s.checked_at and now() - s.checked_at < timedelta(minutes=5)):
+        raise HTTPException(409, "正在搜索或刚刚执行，请至少间隔五分钟")
+    s.next_check_at, s.requested_by = now(), member.id
+    audit(db, member, "discovery.check", s.id)
+    db.commit()
+    return {"status": "queued"}
+
+
+class Review(StrictModel):
+    action: Literal["import", "dismiss"]
+    original_url: str = Field(default="", max_length=2048)
+
+
+@router.post("/candidates/{candidate_id}/review")
+def review(
+    candidate_id: str, data: Review, member: Member = Depends(require_admin), db: Session = Depends(get_db)
+):
+    c = db.scalar(select(DiscoveryCandidate).where(DiscoveryCandidate.id == candidate_id).with_for_update())
+    if not c:
+        raise HTTPException(404, "候选来源不存在")
+    if c.status != "pending":
+        return {"status": c.status, "import_id": c.import_id}
+    if data.action == "dismiss":
+        c.status = "dismissed"
+    else:
+        if not data.original_url.strip():
+            raise HTTPException(422, "请核对并填写厂商或论文原始链接")
+        try:
+            url = canonical_url(data.original_url)
+        except ImportFailure as exc:
+            raise HTTPException(422, str(exc)) from None
+        if urlsplit(url).hostname in {"news.google.com", "www.bing.com", "bing.com"}:
+            raise HTTPException(422, "请填写厂商、期刊或实际报道原始地址，不能导入搜索聚合页")
+        # The importer validates DNS and redirects before making any request.
+        task = ImportTask(url=url, requested_by=member.id, request_key="discovery-" + c.id)
+        db.add(task)
+        db.flush()
+        c.status, c.original_url, c.import_id = "imported", url, task.id
+    audit(db, member, "discovery.review", c.id, {"action": data.action})
+    db.commit()
+    if c.import_id:
+        dispatch(c.import_id)
+    return {"status": c.status, "import_id": c.import_id}
+
+
+def search_results(query, provider):
+    if provider == "gdelt":
+        url = "https://api.gdeltproject.org/api/v2/doc/doc?" + urlencode(
+            {
+                "query": query,
+                "mode": "ArtList",
+                "format": "json",
+                "timespan": "7d",
+                "maxrecords": 30,
+                "sort": "datedesc",
+            }
+        )
+        raw, _, _ = download(url, allow_json=True)
+        data = json.loads(raw)
+        if "articles" not in data or not isinstance(data["articles"], list):
+            raise ImportFailure("搜索服务未返回文章列表")
+        return [
+            {"url": a["url"], "title": a["title"], "date": a.get("seendate")} for a in data["articles"][:30]
+        ]
+    if provider == "google_news":
+        chinese = bool(re.search(r"[\u4e00-\u9fff]", query))
+        url = "https://news.google.com/rss/search?" + urlencode(
+            {
+                "q": query + " when:7d",
+                "hl": "zh-CN" if chinese else "en-US",
+                "gl": "CN" if chinese else "US",
+                "ceid": "CN:zh-Hans" if chinese else "US:en",
+            }
+        )
+    else:
+        url = "https://www.bing.com/news/search?" + urlencode({"q": query, "format": "rss"})
+    raw, _, _ = download(url, allow_feed=True)
+    if b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        raise ImportFailure("搜索返回了不支持的 XML")
+    root = ElementTree.fromstring(raw)
+    if root.tag != "rss":
+        raise ImportFailure("搜索未返回 RSS")
+    results = []
+    for item in root.findall("./channel/item")[:30]:
+        url = item.findtext("link", "")
+        parts = urlsplit(url)
+        if parts.hostname in {"www.bing.com", "bing.com"} and parts.path == "/news/apiclick.aspx":
+            url = parse_qs(parts.query).get("url", [url])[0]
+        results.append({"url": url, "title": item.findtext("title", ""), "date": item.findtext("pubDate")})
+    return results
+
+
+def run(search_id):
+    with SessionLocal() as db:
+        s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
+        if not s or not s.enabled or s.next_check_at > now() or s.status == "processing":
+            return
+        member = db.get(Member, s.requested_by)
+        if not member.active or member.role != "admin":
+            s.enabled, s.error = False, "管理员已停用，请重新启用搜索配置"
+            db.commit()
+            return
+        s.status, s.checked_at, s.next_check_at = "processing", now(), now() + timedelta(hours=12)
+        db.commit()
+        query, provider = s.query, s.provider
+    try:
+        results = search_results(query, provider)
+        with SessionLocal() as db:
+            s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
+            for result in results:
+                try:
+                    url = canonical_url(result["url"])
+                except ImportFailure:
+                    continue
+                key = hashlib.sha256(paper_identity(url).encode()).hexdigest()
+                if not result["title"].strip() or db.scalar(
+                    select(DiscoveryCandidate.id).where(DiscoveryCandidate.identity_key == key)
+                ):
+                    continue
+                # Separate search jobs may discover the same URL; rollback only that candidate.
+                from sqlalchemy.exc import IntegrityError
+
+                try:
+                    with db.begin_nested():
+                        db.add(
+                            DiscoveryCandidate(
+                                search_id=s.id,
+                                identity_key=key,
+                                url=url,
+                                title=result["title"][:1000],
+                                listed_date=str(result.get("date") or "")[:80] or None,
+                            )
+                        )
+                        db.flush()
+                except IntegrityError:
+                    pass
+            s.status, s.error, s.failures = "succeeded", None, 0
+            db.commit()
+    except Exception as exc:
+        with SessionLocal() as db:
+            s = db.get(DiscoverySearch, search_id)
+            s.status, s.error = (
+                "failed",
+                str(exc)[:300] if isinstance(exc, ImportFailure) else "搜索响应无法解析，候选列表未更新",
+            )
+            s.failures += 1
+            s.next_check_at = now() + timedelta(hours=min(24, 2 ** min(s.failures, 5)))
+            db.commit()
+
+
+@celery.task(name="industrial_intel.discovery_tick")
+def tick():
+    with SessionLocal() as db:
+        for s in db.scalars(
+            select(DiscoverySearch).where(
+                DiscoverySearch.status == "processing",
+                DiscoverySearch.checked_at < now() - timedelta(minutes=10),
+            )
+        ):
+            s.status, s.error = "failed", "搜索执行中断，稍后重新检查"
+        db.commit()
+        ids = list(
+            db.scalars(
+                select(DiscoverySearch.id)
+                .where(DiscoverySearch.enabled.is_(True), DiscoverySearch.next_check_at <= now())
+                .order_by(DiscoverySearch.next_check_at)
+                .limit(1)
+            )
+        )
+    for search_id in ids:
+        run(search_id)

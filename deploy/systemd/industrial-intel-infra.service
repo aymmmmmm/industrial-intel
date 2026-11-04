@@ -1,0 +1,15 @@
+[Unit]
+Description=Industrial Intel PostgreSQL and Redis
+PartOf=industrial-intel.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/ym/dev/industrial-intel
+ExecStart=/usr/local/bin/docker-compose --env-file /home/ym/dev/industrial-intel/.env -f /home/ym/dev/industrial-intel/deploy/compose.yaml up -d --no-recreate
+ExecStart=/home/ym/dev/industrial-intel/backend/.venv/bin/python /home/ym/dev/industrial-intel/scripts/wait-services.py
+TimeoutStartSec=180
+Restart=on-failure
+RestartSec=10
+UMask=0077

@@ -1,0 +1,11 @@
+[Unit]
+Description=Industrial Intel database and source backup
+Wants=industrial-intel-infra.service
+After=industrial-intel-infra.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ym/dev/industrial-intel
+ExecStart=/usr/bin/python3 /home/ym/dev/industrial-intel/scripts/backup.py
+TimeoutStartSec=600
+UMask=0077

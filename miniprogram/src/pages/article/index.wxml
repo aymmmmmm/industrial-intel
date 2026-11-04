@@ -1,0 +1,68 @@
+<page-state
+  loading="{{loading}}"
+  has-content="{{hasContent}}"
+  error="{{error}}"
+  auth-required="{{authRequired}}"
+  bindretry="retry"
+/>
+<block wx:if="{{value && !authRequired && hasContent}}">
+  <view class="article reading-page {{stateError ? 'with-action-error' : ''}}">
+    <view class="meta">{{value.categoryName}} · {{value.displayDate}}</view>
+    <view class="meta">{{value.content.publisher || '机构未注明'}}</view>
+    <view class="article-title">{{value.content.title}}</view>
+    <view wx:if="{{reportId}}" class="meta"
+      >本期汇总引用版本 {{value.version}}</view
+    >
+    <view class="basis">{{value.content.basis}}</view>
+    <view class="reading-nav">
+      <button data-id="reading" bindtap="jumpSection">解读</button>
+      <button data-id="insight" bindtap="jumpSection">洞察</button>
+      <button data-id="sources" bindtap="jumpSection">原文来源</button>
+    </view>
+    <view id="reading"
+      ><content-section
+        section="{{value.content.reading}}"
+        bindsource="showSource"
+    /></view>
+    <view id="insight"
+      ><content-section
+        tone="insight"
+        section="{{value.content.insight}}"
+        bindsource="showSource"
+    /></view>
+    <view id="sources" class="theme">
+      <view class="h2">原文来源</view>
+      <button
+        wx:if="{{value.sources.length}}"
+        class="source-toggle"
+        bindtap="toggleSources"
+      >
+        {{value.sources.length}} 条原文依据
+        <text class="link">{{sourcesExpanded ? '收起 −' : '展开 ＋'}}</text>
+      </button>
+      <view wx:else class="meta">暂无原文依据</view>
+      <block wx:if="{{sourcesExpanded}}">
+        <button
+          wx:for="{{value.sources}}"
+          wx:key="id"
+          class="source-link"
+          data-id="{{item.id}}"
+          bindtap="sourceRow"
+        >
+          {{item.source_title}} · {{item.locator}}
+        </button>
+      </block>
+    </view>
+  </view>
+  <view class="reading-actions">
+    <view wx:if="{{stateError}}" class="action-error">{{stateError}}</view>
+    <view class="action-buttons">
+      <button class="secondary" bindtap="favorite" disabled="{{saving}}">
+        {{saving ? '保存中…' : value.favorite ? '已收藏' : '收藏'}}
+      </button>
+      <button class="secondary" open-type="share">分享</button>
+      <button class="link" bindtap="backToTop">回顶部 ↑</button>
+    </view>
+  </view>
+</block>
+<source-sheet source="{{source}}" bindclose="closeSource" />

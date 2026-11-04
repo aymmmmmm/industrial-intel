@@ -1,0 +1,10 @@
+[Unit]
+Description=Industrial Intel daily backup at 03:15 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 Asia/Shanghai
+Persistent=true
+Unit=industrial-intel-backup.service
+
+[Install]
+WantedBy=timers.target

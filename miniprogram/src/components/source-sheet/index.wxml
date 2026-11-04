@@ -1,0 +1,18 @@
+<view wx:if="{{source}}" class="mask" bindtap="close"
+  ><view class="sheet" catchtap="hold"
+    ><view class="row"
+      ><view class="h2">原文依据</view
+      ><button class="link" bindtap="close">关闭</button></view
+    ><scroll-view scroll-y class="body"
+      ><view class="h2">{{source.source_title}}</view
+      ><view class="meta"
+        >{{source.source_date || '日期未知'}} · {{source.locator}}</view
+      ><text class="quote" selectable>{{source.quote}}</text
+      ><view wx:if="{{source.conditions}}" class="conditions"
+        >适用条件：{{source.conditions}}</view
+      ><text class="url" selectable>{{source.url}}</text></scroll-view
+    ><view class="sheet-actions"
+      ><button class="primary" bindtap="copy">复制原文链接</button></view
+    ></view
+  ></view
+>

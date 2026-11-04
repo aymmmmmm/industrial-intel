@@ -1,0 +1,978 @@
+const { test, beforeEach, afterEach } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { JSDOM } = require("jsdom");
+const dom = new JSDOM("<html><head></head><body></body></html>");
+Object.assign(global, {
+  window: dom.window,
+  document: dom.window.document,
+  Element: dom.window.Element,
+  HTMLElement: dom.window.HTMLElement,
+  getComputedStyle: dom.window.getComputedStyle,
+});
+const store = new Map();
+let handler, navigation;
+global.wx = {
+  getStorageSync: (k) => store.get(k),
+  setStorageSync: (k, v) => store.set(k, v),
+  removeStorageSync: (k) => store.delete(k),
+  request: (o) => handler(o),
+  navigateTo: (o) => {
+    navigation = o.url;
+  },
+  navigateBack() {
+    navigation = "back";
+  },
+  redirectTo: (o) => {
+    navigation = o.url;
+  },
+  showToast() {},
+  switchTab: (o) => {
+    navigation = o.url;
+  },
+  stopPullDownRefresh() {},
+  nextTick: (f) => f(),
+  pageScrollTo() {},
+  setNavigationBarTitle() {},
+  setClipboardData: (o) => {
+    navigation = o.data;
+  },
+};
+global.getCurrentPages = () => [{}];
+const simulate = require("miniprogram-simulate");
+const root = path.resolve(__dirname, "../dist");
+const api = require("../dist/lib/api");
+const view = require("../dist/lib/view");
+const mounted = [];
+function mount(name, q = {}) {
+  const id = simulate.load(root + "/pages/" + name + "/index", {
+    rootPath: root,
+  });
+  const c = simulate.render(id);
+  c.attach(document.body);
+  c.instance.onLoad?.(q);
+  mounted.push(c);
+  return c;
+}
+const ok = (o, data) =>
+  o.success({ statusCode: 200, data, header: {}, cookies: [] });
+function loggedIn() {
+  store.set("intel-session:http://127.0.0.1:8769/api", {
+    cookie: "intel_session=test",
+    csrf: "csrf",
+    member: { id: "member" },
+  });
+}
+beforeEach(() => {
+  api.clearSession();
+  global.getCurrentPages = () => [{}];
+  navigation = "";
+  handler = () => {
+    throw Error("unexpected request");
+  };
+});
+afterEach(() => {
+  for (const c of mounted.splice(0)) c.detach();
+});
+test("all protected pages render a login state, without requesting private data", async () => {
+  for (const name of [
+    "today",
+    "topics",
+    "weekly",
+    "me",
+    "article",
+    "report",
+    "topic",
+    "personal",
+  ]) {
+    const c = mount(name);
+    await c.instance.onShow();
+    assert.match(c.dom.textContent, /请登录阅读账号/);
+    assert.equal(c.data.authRequired, true);
+  }
+});
+test("native login stores only session, forwards Cookie and CSRF, and clears expiry", async () => {
+  const c = mount("login");
+  c.setData({ username: "reader", password: "password" });
+  handler = (o) => {
+    assert.equal(o.data.password, "password");
+    o.success({
+      statusCode: 200,
+      data: { csrf_token: "csrf", member: { id: "reader" } },
+      header: {},
+      cookies: ["intel_session=secret; HttpOnly; Path=/api"],
+    });
+  };
+  await c.instance.submit();
+  assert.equal(c.data.password, "");
+  assert.equal(store.size, 1);
+  assert.equal(JSON.stringify([...store.values()]).includes("password"), false);
+  handler = (o) => {
+    assert.equal(o.header.Cookie, "intel_session=secret");
+    assert.equal(o.header["X-CSRF-Token"], "csrf");
+    o.success({ statusCode: 401, data: { detail: "请登录后继续" } });
+  };
+  await assert.rejects(
+    api.request("/reader/preferences", "PUT", {}),
+    (e) => e.status === 401,
+  );
+  assert.equal(api.hasSession(), false);
+});
+test("old requests cannot restore login after logout", async () => {
+  let deferred;
+  handler = (o) => {
+    deferred = o;
+  };
+  const pending = api.request("/auth/login", "POST", {
+    username: "x",
+    password: "x",
+  });
+  api.clearSession();
+  deferred.success({
+    statusCode: 200,
+    data: { csrf_token: "x", member: {} },
+    cookies: ["intel_session=old"],
+  });
+  await assert.rejects(pending, (e) => e.status === 401);
+  assert.equal(api.hasSession(), false);
+});
+test("empty server data is rendered without prototype sample counts", async () => {
+  loggedIn();
+  handler = (o) =>
+    ok(
+      o,
+      o.url.includes("overview")
+        ? {
+            total: 0,
+            unread: 0,
+            categories: {},
+            favorites: 0,
+            history: 0,
+            follows: 0,
+          }
+        : { items: [], total: 0 },
+    );
+  const today = mount("today");
+  await today.instance.onShow();
+  assert.match(today.dom.textContent, /暂无已发布日报/);
+  assert.equal(today.data.total, 0);
+  today.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
+  assert.match(today.dom.textContent, /暂无已发布文章/);
+  const weekly = mount("weekly");
+  await weekly.instance.onShow();
+  assert.match(weekly.dom.textContent, /暂无已发布周报/);
+});
+test("failed network and withdrawn article clear previously rendered content", async () => {
+  loggedIn();
+  handler = (o) => o.fail();
+  const weekly = mount("weekly");
+  await weekly.instance.onShow();
+  assert.match(weekly.dom.textContent, /网络连接失败/);
+  const article = mount("article", { id: "gone" });
+  article.setData({ value: { content: { title: "Old title" }, sources: [] } });
+  handler = (o) =>
+    o.success({ statusCode: 404, data: { detail: "文章已撤回" } });
+  await article.instance.onShow();
+  assert.equal(article.data.value, null);
+  assert.match(article.dom.textContent, /文章已撤回/);
+  assert.doesNotMatch(article.dom.textContent, /Old title/);
+});
+test("overlapping topic searches discard late responses and paginate current results", async () => {
+  loggedIn();
+  const queue = [];
+  handler = (o) => queue.push(o);
+  const c = mount("topics");
+  c.setData({ q: "first" });
+  const first = c.instance.refresh();
+  c.setData({ q: "second" });
+  const second = c.instance.refresh();
+  ok(queue[1], { items: [], total: 0 });
+  await second;
+  ok(queue[0], { items: [{ id: "stale" }], total: 1 });
+  await first;
+  assert.equal(c.data.total, 0);
+  assert.deepEqual(c.data.items, []);
+});
+test("published report renders only its frozen article versions and citation sources", async () => {
+  loggedIn();
+  const ev = {
+    id: "e",
+    source_title: "官方原文",
+    url: "https://example.org/original",
+    source_date: "2026-11-01",
+    locator: "正文第 2 块",
+    quote: "证据原文",
+    conditions: "限定工况",
+  };
+  const block = {
+    type: "table",
+    text: "对比条件",
+    headers: ["方法", "条件", "结果"],
+    rows: [["A", "设备一", "有效"]],
+    items: [],
+    evidence_ids: ["e"],
+  };
+  const section = { lead: "一句话判断", blocks: [block] };
+  const frozen = {
+    id: "a",
+    version: 1,
+    content: {
+      title: "引用版本",
+      category: "phm",
+      publisher: "机构",
+      source_date: null,
+      summary: { reading: "解读", insight: "洞察" },
+      reading: section,
+      insight: section,
+    },
+    sources: [ev],
+  };
+  handler = (o) =>
+    ok(o, {
+      id: "r",
+      kind: "weekly",
+      window_start: "2026-10-23T09:00:00Z",
+      window_end: "2026-10-30T09:00:00Z",
+      content: {
+        title: "主题周报",
+        lead: "概览",
+        themes: [
+          {
+            title: "主题",
+            article_ids: ["a"],
+            reading: section,
+            insight: section,
+          },
+        ],
+      },
+      sources: [frozen],
+    });
+  const c = mount("report", { id: "r" });
+  await c.instance.onShow();
+  assert.match(c.dom.textContent, /主题周报/);
+  assert.match(c.dom.textContent, /官方原文/);
+  assert.match(c.dom.textContent, /引用版本/);
+  assert.match(c.dom.textContent, /日期未知/);
+  c.instance.showSource({ detail: { id: "e" } });
+  assert.equal(c.data.source.quote, "证据原文");
+  const a = mount("article", { id: "a", report: "r" });
+  const report = c.data.value;
+  handler = (o) =>
+    ok(
+      o,
+      o.url.includes("/digests/")
+        ? report
+        : o.url.endsWith("/state")
+          ? {}
+          : {
+              ...frozen,
+              version: 2,
+              content: { ...frozen.content, title: "较新版本" },
+            },
+    );
+  await a.instance.onShow();
+  assert.equal(a.data.value.content.title, "引用版本");
+  assert.equal(a.data.value.version, 1);
+});
+test("time labels always use Beijing and date-only source values stay unchanged", () => {
+  assert.equal(view.dateLabel("2026-11-03T18:00:00Z"), "2026-11-04");
+  assert.equal(view.dateLabel(null), "日期未知");
+  assert.equal(view.dateLabel("2026-11-03"), "2026-11-03");
+});
+
+test("return refresh keeps the loaded range and stored scroll position", async () => {
+  loggedIn();
+  const offsets = [];
+  handler = (o) => {
+    const url = new URL(o.url);
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    offsets.push(offset);
+    ok(o, {
+      items: Array.from({ length: Math.min(limit, 145 - offset) }, (_, i) => ({
+        id: String(i + offset),
+      })),
+      total: 145,
+    });
+  };
+  const result = await api.refreshList("/reader/articles", 125);
+  assert.equal(result.items.length, 125);
+  assert.deepEqual(offsets, [0, 100]);
+  const c = mount("weekly");
+  c.instance.onPageScroll({ scrollTop: 420 });
+  let position;
+  wx.pageScrollTo = (o) => {
+    position = o.scrollTop;
+  };
+  c.instance.restoreScroll();
+  assert.equal(position, 420);
+});
+
+test("late category response does not replace the current category", async () => {
+  loggedIn();
+  const pending = [];
+  handler = (o) => {
+    if (o.url.includes("overview")) ok(o, { total: 0, unread: 0 });
+    else if (o.url.includes("digests")) ok(o, { items: [], total: 0 });
+    else pending.push(o);
+  };
+  const c = mount("today");
+  c.setData({ category: "phm" });
+  const first = c.instance.refresh();
+  c.setData({ category: "agent" });
+  const second = c.instance.refresh();
+  ok(pending[1], { items: [], total: 0 });
+  await second;
+  ok(pending[0], { items: [], total: 99 });
+  await first;
+  assert.equal(c.data.category, "agent");
+  assert.equal(c.data.total, 0);
+});
+
+test("encoded topic links request the original topic identifier exactly once", async () => {
+  loggedIn();
+  const topic = {
+    id: "field:phm",
+    name: "振动与 PHM",
+    count: 1,
+    followed: false,
+  };
+  const requests = [];
+  handler = (o) => {
+    requests.push(o.url);
+    if (o.url.includes("/reader/topics/")) ok(o, topic);
+    else ok(o, { items: [], total: 0 });
+  };
+  const c = mount("topic", { id: "field%3Aphm" });
+  await c.instance.onShow();
+  assert.equal(c.data.topic.id, "field:phm");
+  assert.ok(requests.some((url) => url.endsWith("/reader/topics/field%3Aphm")));
+  assert.ok(requests.some((url) => url.includes("topic_id=field%3Aphm")));
+  assert.ok(requests.every((url) => !url.includes("%253A")));
+});
+test("malformed topic links show an error without a request", async () => {
+  loggedIn();
+  const c = mount("topic", { id: "%broken" });
+  await c.instance.onShow();
+  assert.equal(c.data.error, "专题链接无效");
+});
+
+test("first login requires a password change and preserves the underlying shared page", async () => {
+  global.getCurrentPages = () => [
+    { route: "pages/article/index", options: { id: "article-1" } },
+    { route: "pages/login/index" },
+  ];
+  const c = mount("login");
+  c.setData({ username: "reader01", password: "temporary-password" });
+  handler = (o) =>
+    o.success({
+      statusCode: 200,
+      data: {
+        member: { id: "member", must_change_password: true },
+        csrf_token: "csrf",
+      },
+      header: {},
+      cookies: ["intel_session=test; HttpOnly"],
+    });
+  await c.instance.submit();
+  assert.equal(navigation, "/pages/password/index");
+  assert.equal(api.hasSession(), true);
+  const change = mount("password");
+  change.instance.onShow();
+  assert.equal(change.data.required, true);
+  change.setData({
+    current: "temporary-password",
+    password: "new-password-123",
+    confirmation: "different",
+  });
+  let calls = 0;
+  handler = (o) => {
+    calls++;
+    assert.equal(o.data.new_password, "new-password-123");
+    o.success({ statusCode: 204, data: "", header: {} });
+  };
+  await change.instance.submit();
+  assert.equal(calls, 0);
+  change.setData({ confirmation: "new-password-123" });
+  await change.instance.submit();
+  assert.equal(calls, 1);
+  assert.equal(api.hasSession(), false);
+  assert.equal(change.data.current, "");
+  assert.equal(navigation, "/pages/login/index");
+  handler = (o) =>
+    o.success({
+      statusCode: 200,
+      data: {
+        member: { id: "member", must_change_password: false },
+        csrf_token: "csrf",
+      },
+      header: {},
+      cookies: ["intel_session=new; HttpOnly"],
+    });
+  c.setData({ password: "new-password-123" });
+  await c.instance.submit();
+  assert.equal(navigation, "back");
+});
+
+test("password-required response keeps session and redirects to password page", async () => {
+  loggedIn();
+  const c = mount("today");
+  handler = (o) =>
+    o.success({
+      statusCode: 428,
+      data: { detail: "请先修改初始密码" },
+      header: {},
+    });
+  await c.instance.refresh();
+  assert.equal(api.hasSession(), true);
+  assert.equal(navigation, "/pages/password/index");
+});
+
+test("password change failure can retry, session expiry returns to login", async () => {
+  loggedIn();
+  const c = mount("password");
+  c.setData({
+    current: "old-password-123",
+    password: "new-password-123",
+    confirmation: "new-password-123",
+  });
+  handler = (o) => o.fail({});
+  await c.instance.submit();
+  assert.match(c.data.error, /网络/);
+  assert.equal(c.data.busy, false);
+  handler = (o) =>
+    o.success({
+      statusCode: 401,
+      data: { detail: "请登录后继续" },
+      header: {},
+    });
+  await c.instance.submit();
+  assert.equal(navigation, "/pages/login/index");
+  assert.equal(api.hasSession(), false);
+});
+
+test("tab returns retain content and scroll without network, pull refresh fetches anew", async () => {
+  loggedIn();
+  let calls = 0;
+  handler = (o) => {
+    calls++;
+    ok(o, { items: [], total: 0 });
+  };
+  const page = mount("weekly");
+  await page.instance.onShow();
+  page.setData({ scrollTop: 320 });
+  const first = calls;
+  await page.instance.onShow();
+  await page.instance.onShow();
+  assert.equal(calls, first);
+  assert.equal(page.data.scrollTop, 320);
+  await page.instance.onPullDownRefresh();
+  assert.equal(calls, first + 1);
+  api.clearSession();
+  await page.instance.onShow();
+  assert.equal(page.data.authRequired, true);
+  assert.deepEqual(page.data.items, []);
+});
+
+test("read requests coalesce, mutations invalidate related data, logout clears cache", async () => {
+  loggedIn();
+  let calls = [];
+  handler = (o) => {
+    calls.push(o);
+  };
+  const a = api.request("/reader/overview");
+  const b = api.request("/reader/overview");
+  assert.equal(calls.length, 1);
+  ok(calls[0], { favorites: 0 });
+  await Promise.all([a, b]);
+  await api.request("/reader/overview");
+  assert.equal(calls.length, 1);
+  const change = api.request("/reader/articles/a/state", "PUT", {
+    favorite: true,
+  });
+  ok(calls[1], { favorite: true });
+  await change;
+  const latest = api.request("/reader/overview");
+  assert.equal(calls.length, 3);
+  ok(calls[2], { favorites: 1 });
+  assert.equal((await latest).favorites, 1);
+  api.clearSession();
+  loggedIn();
+  const next = api.request("/reader/overview");
+  assert.equal(calls.length, 4);
+  ok(calls[3], { favorites: 0 });
+  await next;
+});
+
+test("expired page cache requests latest content on return", async () => {
+  loggedIn();
+  let calls = 0;
+  handler = (o) => {
+    calls++;
+    ok(o, { items: [], total: 0 });
+  };
+  const page = mount("weekly");
+  await page.instance.onShow();
+  const original = Date.now;
+  const now = original();
+  Date.now = () => now + 6 * 60 * 1000;
+  try {
+    await page.instance.onShow();
+    assert.equal(calls, 2);
+  } finally {
+    Date.now = original;
+  }
+});
+
+test("diagram renders branches, inference labels, source events and a text fallback", async () => {
+  const { layoutDiagram } = require("../dist/lib/diagram");
+  const graph = {
+    kind: "logic",
+    title: "告警分流",
+    caption: "原文示例，非现场效果验证",
+    alt: "告警判断后按恢复情况分流",
+    nodes: [
+      { id: "n1", label: "告警", evidence_ids: ["e1"] },
+      { id: "n2", label: "已恢复", evidence_ids: ["e1"] },
+      { id: "n3", label: "信息不足", evidence_ids: ["e1"] },
+    ],
+    edges: [
+      {
+        from: "n1",
+        to: "n2",
+        label: "状态正常",
+        basis: "reported",
+        evidence_ids: ["e1"],
+      },
+      {
+        from: "n1",
+        to: "n3",
+        label: "补充核对",
+        basis: "inference",
+        evidence_ids: ["e1"],
+      },
+    ],
+  };
+  const layout = layoutDiagram(graph);
+  assert.equal(layout.nodes.length, 3);
+  assert.equal(layout.edges.length, 2);
+  for (const n of layout.nodes) {
+    assert.ok(n.x >= 0 && n.x + n.width <= layout.width);
+    assert.ok(n.y + n.height <= layout.height);
+  }
+  const id = simulate.load(root + "/components/article-diagram/index", {
+    rootPath: root,
+  });
+  const c = simulate.render(id, {
+    graph,
+    layout,
+    sources: [{ id: "e1", source_title: "原文", locator: "正文1" }],
+  });
+  c.attach(document.body);
+  mounted.push(c);
+  assert.match(c.dom.textContent, /告警分流/);
+  assert.match(c.dom.textContent, /条件推断/);
+  c.instance.toggleText();
+  c.instance.toggleSources();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(c.dom.textContent, /告警判断后按恢复情况分流/);
+  assert.match(c.dom.textContent, /正文1/);
+  let selected;
+  c.addEventListener("source", (e) => (selected = e.detail.id));
+  c.instance.source({ currentTarget: { dataset: { id: "e1" } } });
+  assert.equal(selected, "e1");
+  const bad = {
+    ...graph,
+    edges: [
+      ...graph.edges,
+      {
+        from: "n3",
+        to: "n1",
+        label: "循环",
+        basis: "reported",
+        evidence_ids: ["e1"],
+      },
+    ],
+  };
+  assert.equal(layoutDiagram(bad), null);
+  c.setData({ layout: null });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(c.dom.textContent, /告警判断后按恢复情况分流/);
+});
+
+test("refresh timeout preserves rendered weekly content and retry replaces it", async () => {
+  loggedIn();
+  const entry = {
+    id: "week-a",
+    title: "真实周报保留",
+    lead: "周报摘要",
+    window_start: "2026-11-01T00:00:00Z",
+    window_end: "2026-11-04T00:00:00Z",
+    theme_count: 1,
+    article_count: 2,
+  };
+  handler = (o) => ok(o, { items: [entry], total: 1 });
+  const page = mount("weekly");
+  await page.instance.onShow();
+  page.instance.onPageScroll({ scrollTop: 380 });
+  handler = (o) => o.fail({ errMsg: "request:fail timeout" });
+  await page.instance.onPullDownRefresh();
+  assert.equal(page.data.hasContent, true);
+  assert.equal(page.data.scrollTop, 380);
+  assert.match(page.dom.textContent, /真实周报保留/);
+  assert.match(page.dom.textContent, /请求超时/);
+  assert.match(page.dom.textContent, /上次加载/);
+  handler = (o) =>
+    ok(o, { items: [{ ...entry, title: "更新后的周报" }], total: 1 });
+  await page.instance.retry();
+  assert.equal(page.data.error, "");
+  assert.match(page.dom.textContent, /更新后的周报/);
+});
+
+test("expired page cache refresh retains content while pending and after server failure", async () => {
+  loggedIn();
+  handler = (o) => ok(o, { items: [], total: 0 });
+  const page = mount("weekly");
+  await page.instance.onShow();
+  const original = Date.now,
+    now = original();
+  Date.now = () => now + 360001;
+  let pending;
+  handler = (o) => {
+    pending = o;
+  };
+  try {
+    const update = page.instance.onShow();
+    assert.equal(page.data.hasContent, true);
+    assert.equal(page.data.loading, true);
+    pending.success({ statusCode: 503, data: { detail: "internal secret" } });
+    await update;
+    assert.equal(page.data.hasContent, true);
+    assert.match(page.data.error, /服务器暂时不可用/);
+    assert.doesNotMatch(page.dom.textContent, /internal secret/);
+  } finally {
+    Date.now = original;
+  }
+});
+
+test("new search scope never shows old results after network failure", async () => {
+  loggedIn();
+  handler = (o) =>
+    ok(o, { items: [{ id: "one", name: "原专题", count: 1 }], total: 1 });
+  const page = mount("topics");
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /原专题/);
+  page.instance.input({ detail: { value: "预测" } });
+  assert.match(page.dom.textContent, /原专题/);
+  handler = (o) => o.fail({ errMsg: "request:fail" });
+  await page.instance.refresh();
+  assert.equal(page.data.hasContent, false);
+  assert.deepEqual(page.data.topics, []);
+  assert.doesNotMatch(page.dom.textContent, /原专题/);
+  assert.equal(page.data.searchQuery, "预测");
+});
+
+test("expired login and account change remove all previous content despite network failure", async () => {
+  loggedIn();
+  handler = (o) =>
+    ok(o, { items: [{ id: "one", name: "私有专题", count: 1 }], total: 1 });
+  const page = mount("topics");
+  await page.instance.onShow();
+  handler = (o) =>
+    o.success({ statusCode: 401, data: { detail: "请重新登录" } });
+  await page.instance.onPullDownRefresh();
+  assert.equal(page.data.hasContent, false);
+  assert.deepEqual(page.data.topics, []);
+  assert.equal(page.data.authRequired, true);
+  assert.doesNotMatch(page.dom.textContent, /私有专题/);
+  loggedIn();
+  handler = (o) =>
+    ok(o, { items: [{ id: "two", name: "另一专题", count: 1 }], total: 1 });
+  await page.instance.onShow();
+  api.clearSession();
+  loggedIn();
+  handler = (o) => o.fail();
+  await page.instance.onShow();
+  assert.equal(page.data.hasContent, false);
+  assert.doesNotMatch(page.dom.textContent, /另一专题/);
+});
+
+test("network classifications do not expose raw platform messages or retry writes", async () => {
+  loggedIn();
+  let calls = 0;
+  for (const [raw, expected] of [
+    ["request:fail url not in domain list", "服务域名配置异常"],
+    [
+      "request:fail ssl hand shake error https://secret/?token=hidden",
+      "安全连接失败",
+    ],
+    ["request:fail timeout", "请求超时"],
+    ["request:fail offline", "网络连接失败"],
+  ]) {
+    handler = (o) => {
+      calls++;
+      o.fail({ errMsg: raw });
+    };
+    const before = calls;
+    await assert.rejects(
+      api.request("/reader/preferences", "PUT", { daily: true }),
+      (e) =>
+        e.status === 0 &&
+        e.message.includes(expected) &&
+        !e.message.includes("hidden"),
+    );
+    assert.equal(calls, before + 1);
+  }
+});
+
+test("late failed request after logout cannot retain another account's page", async () => {
+  loggedIn();
+  let pending;
+  handler = (o) => {
+    pending = o;
+  };
+  const result = api.request("/reader/overview");
+  api.clearSession();
+  loggedIn();
+  pending.fail({ errMsg: "timeout" });
+  await assert.rejects(result, (e) => e.status === 401);
+});
+
+test("loaded article survives a timeout but is removed after a withdrawal response", async () => {
+  loggedIn();
+  const a = {
+    id: "a",
+    version: 1,
+    content: {
+      title: "受保护正文",
+      category: "phm",
+      source_date: "2026-11-01",
+      publisher: "期刊",
+      basis: "原文",
+      summary: { reading: "解读", insight: "洞察" },
+      reading: { lead: "解读", blocks: [] },
+      insight: { lead: "洞察", blocks: [] },
+    },
+    sources: [],
+  };
+  handler = (o) => ok(o, o.method === "PUT" ? { favorite: false } : a);
+  const page = mount("article", { id: "a" });
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /受保护正文/);
+  handler = (o) => o.fail({ errMsg: "timeout" });
+  await page.instance.onPullDownRefresh();
+  assert.equal(page.data.hasContent, true);
+  assert.match(page.dom.textContent, /受保护正文/);
+  handler = (o) =>
+    o.success({ statusCode: 404, data: { detail: "文章已撤回" } });
+  await page.instance.retry();
+  assert.equal(page.data.value, null);
+  assert.equal(page.data.hasContent, false);
+  assert.doesNotMatch(page.dom.textContent, /受保护正文/);
+});
+
+test("notification preferences remain usable when WeChat templates are not configured", async () => {
+  loggedIn();
+  const paths = [];
+  handler = (o) => {
+    paths.push(o.url);
+    ok(
+      o,
+      o.url.endsWith("/preferences")
+        ? { daily: true, major: false, weekly: true }
+        : {
+            configured: false,
+            bound: false,
+            sending_enabled: false,
+            templates: {},
+            grants: {},
+            message: "微信通知尚缺订阅模板",
+          },
+    );
+  };
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /尚缺订阅模板/);
+  assert.equal(
+    page.data.subscriptions && Object.keys(page.data.subscriptions).length,
+    0,
+  );
+  assert.equal(paths.length, 2);
+});
+
+test("subscription consent is requested on tap and recorded once with the prepared request", async () => {
+  loggedIn();
+  const writes = [];
+  let invoked = 0;
+  handler = (o) => {
+    if (o.url.endsWith("/preferences"))
+      return ok(o, { daily: true, major: false, weekly: false });
+    if (o.url.endsWith("/prepare"))
+      return ok(o, { id: "grant-one", template_id: "template-one" });
+    if (o.url.includes("/grants/")) {
+      writes.push(o.data);
+      return ok(o, { status: "accepted" });
+    }
+    return ok(o, {
+      configured: true,
+      bound: true,
+      sending_enabled: false,
+      templates: { daily: "template-one" },
+      grants: { daily: 0 },
+      message: "消息发送未启用",
+    });
+  };
+  global.wx.requestSubscribeMessage = (o) => {
+    invoked++;
+    assert.deepEqual(o.tmplIds, ["template-one"]);
+    void o.success({ "template-one": "accept" });
+  };
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  assert.equal(invoked, 0);
+  page.instance.subscribe({ currentTarget: { dataset: { kind: "daily" } } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(invoked, 1);
+  assert.deepEqual(writes, [{ result: "accept" }]);
+  assert.equal(page.data.saving, false);
+  delete global.wx.requestSubscribeMessage;
+});
+
+test("topic follow ignores duplicate taps and updates in place without reloading the list", async () => {
+  loggedIn();
+  const topic = {
+    id: "field:时序",
+    name: "时序分析",
+    count: 2,
+    followed: false,
+  };
+  let reads = 0,
+    writes = 0,
+    pending;
+  handler = (o) => {
+    if (o.method === "GET") {
+      reads++;
+      ok(o, { items: [topic], total: 1 });
+    } else {
+      writes++;
+      pending = o;
+    }
+  };
+  const page = mount("topics");
+  await page.instance.onShow();
+  page.setData({ scrollTop: 234 });
+  const tap = { currentTarget: { dataset: { id: topic.id } } };
+  const first = page.instance.follow(tap);
+  await page.instance.follow(tap);
+  assert.equal(writes, 1);
+  assert.match(page.dom.textContent, /保存中/);
+  ok(pending, { ...topic, followed: true });
+  await first;
+  assert.equal(page.data.topics[0].followed, true);
+  assert.equal(page.data.followingId, "");
+  assert.equal(page.data.scrollTop, 234);
+  assert.equal(reads, 1);
+  await page.instance.changeFacet({
+    currentTarget: { dataset: { id: "field" } },
+  });
+  assert.equal(reads, 1);
+});
+
+test("failed follow leaves the list readable and permits retry", async () => {
+  loggedIn();
+  handler = (o) =>
+    o.method === "GET"
+      ? ok(o, {
+          items: [{ id: "t", name: "数据平台", followed: false }],
+          total: 1,
+        })
+      : o.success({ statusCode: 400, data: { detail: "关注未保存" } });
+  const page = mount("topics");
+  await page.instance.onShow();
+  await page.instance.follow({ currentTarget: { dataset: { id: "t" } } });
+  assert.equal(page.data.hasContent, true);
+  assert.equal(page.data.topics[0].followed, false);
+  assert.equal(page.data.followingId, "");
+  assert.match(page.dom.textContent, /数据平台/);
+});
+
+test("search labels the submitted query while edits remain unsubmitted", async () => {
+  loggedIn();
+  handler = (o) => ok(o, { items: [], total: 0 });
+  const page = mount("topics");
+  page.setData({ q: "振动分析" });
+  await page.instance.refresh();
+  page.instance.input({ detail: { value: "时序分析" } });
+  assert.match(page.dom.textContent, /“振动分析” · 0 篇文章/);
+  assert.match(page.dom.textContent, /返回专题浏览/);
+  await page.instance.clear();
+  assert.equal(page.data.searchQuery, "");
+});
+
+test("article section anchors and collapsed references remain reachable beside persistent actions", async () => {
+  loggedIn();
+  const section = { lead: "判断", blocks: [] };
+  const evidence = {
+    id: "e",
+    source_title: "完整论文",
+    locator: "第3节",
+    url: "https://example.org/paper",
+    quote: "原文",
+  };
+  handler = (o) =>
+    ok(
+      o,
+      o.method === "PUT"
+        ? {}
+        : {
+            id: "a",
+            version: 1,
+            category: "timeseries",
+            sources: [evidence],
+            content: {
+              title: "长文",
+              category: "timeseries",
+              reading: section,
+              insight: section,
+              summary: {},
+              basis: "全文",
+            },
+          },
+    );
+  const page = mount("article", { id: "a" });
+  await page.instance.onShow();
+  assert.equal(page.querySelectorAll(".source-link").length, 0);
+  assert.equal(page.querySelectorAll(".reading-actions").length, 1);
+  page.instance.toggleSources();
+  assert.equal(page.querySelectorAll(".source-link").length, 1);
+  page.instance.sourceRow({ currentTarget: { dataset: { id: "e" } } });
+  assert.equal(page.data.source.quote, "原文");
+  const old = wx.pageScrollTo;
+  let target;
+  wx.pageScrollTo = (o) => {
+    target = o;
+  };
+  try {
+    page.instance.jumpSection({
+      currentTarget: { dataset: { id: "insight" } },
+    });
+    assert.equal(target.selector, "#insight");
+    page.instance.backToTop();
+    assert.equal(target.scrollTop, 0);
+  } finally {
+    wx.pageScrollTo = old;
+  }
+});
+
+test("empty personal pages offer topic browsing and keep content visible during refresh", async () => {
+  loggedIn();
+  handler = (o) => ok(o, { items: [], total: 0 });
+  const page = mount("personal", { kind: "favorites" });
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /浏览专题文章/);
+  page.instance.browseTopics();
+  assert.equal(navigation, "/pages/topics/index");
+  page.setData({ loading: true });
+  assert.match(page.dom.textContent, /浏览专题文章/);
+});

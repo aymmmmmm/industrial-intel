@@ -1,0 +1,27 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+*.db
+node_modules/
+dist/
+data/
+artifacts/
+.DS_Store
+*.tsbuildinfo
+playwright-report/
+
+.env.phone
+
+# 本机环境、凭据和运行输出不得进入仓库。
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+test-results/
+coverage/

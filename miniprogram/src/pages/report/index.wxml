@@ -1,0 +1,46 @@
+<page-state
+  loading="{{loading}}"
+  has-content="{{hasContent}}"
+  error="{{error}}"
+  auth-required="{{authRequired}}"
+  bindretry="retry"
+/><view wx:if="{{value && !authRequired && hasContent}}" class="article"
+  ><view class="meta"
+    >{{value.kind === 'daily' ? '每日摘要' : '每周情报'}} ·
+    {{value.period}}</view
+  ><view class="article-title">{{value.content.title}}</view
+  ><view>{{value.content.lead}}</view
+  ><view wx:if="{{value.content.themes.length > 1}}" class="report-contents">
+    <view class="h2">本期主题</view>
+    <button
+      wx:for="{{value.content.themes}}"
+      wx:key="index"
+      data-index="{{index}}"
+      bindtap="jumpTheme"
+    >
+      <text class="contents-number">{{index + 1}}</text
+      ><text>{{item.title}}</text><text class="link">↓</text>
+    </button> </view
+  ><view
+    wx:for="{{value.content.themes}}"
+    wx:key="index"
+    id="theme-{{index}}"
+    class="theme"
+    ><view class="h2">{{item.title}}</view
+    ><content-section
+      section="{{item.reading}}"
+      bindsource="showSource" /><content-section
+      tone="insight"
+      section="{{item.insight}}"
+      bindsource="showSource" /><view class="meta">关联文章 · 本期引用版本</view
+    ><article-card
+      wx:for="{{item.articles}}"
+      wx:for-item="a"
+      wx:key="id"
+      article="{{a}}"
+      report-id="{{value.id}}" /></view
+  ><view class="tools"
+    ><button class="secondary" open-type="share">分享汇总</button
+    ><button class="secondary" bindtap="backToTop">回顶部 ↑</button></view
+  ></view
+><source-sheet source="{{source}}" bindclose="closeSource" />

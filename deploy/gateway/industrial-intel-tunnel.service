@@ -1,0 +1,14 @@
+[Unit]
+Description=Industrial Intel encrypted connection to cloud gateway
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o UserKnownHostsFile=/home/ym/dev/industrial-intel/data/credentials/phone-gateway-known-hosts -i /home/ym/dev/industrial-intel/data/credentials/phone-tunnel-ed25519 -R 127.0.0.1:18769:127.0.0.1:8769 intel-tunnel@GATEWAY_HOST
+Restart=always
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

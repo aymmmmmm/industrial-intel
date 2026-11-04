@@ -1,0 +1,20 @@
+[
+  {
+    "key": "e1",
+    "block_id": "page-6",
+    "quote": "Z-CHI represents bearing condition as the Euclidean distance of the measurement\n                                     from  the  speed-matched  healthy  origin  in  the  three-dimensional  normalised  feature\n                                     space. Three time-domain features are extracted from the vibration signal; each is normal-\n                                     ised against a speed-matched healthy baseline to give a dimensionless deviation score,\n                                     and the three scores are combined through the Euclidean norm:\n\n                                                                            Z-CHIൌට𝑍RMSଶ  ൅𝑍Kurଶ  ൅𝑍t       RCFଶ                                           (1)\n\n                                     where ZRMS, ZKurt and ZRCF are the normalised deviations of the root mean square, kurtosis,\n                                     and robust crest factor, respectively, deﬁned in Sections 3.2 and 3.3.",
+    "url": "https://mdpi-res.com/d_attachment/electronics/electronics-15-04916/article_deploy/electronics-15-04916.pdf"
+  },
+  {
+    "key": "e2",
+    "block_id": "page-21",
+    "quote": "Z-CHI therefore indicates a departure from the calibrated healthy condition, and subse-\n                                     quent diagnosis would attribute it to its cause.",
+    "url": "https://mdpi-res.com/d_attachment/electronics/electronics-15-04916/article_deploy/electronics-15-04916.pdf"
+  },
+  {
+    "key": "e3",
+    "block_id": "page-21",
+    "quote": "It provides no\n                                     damage-size mapping, failure threshold or time scale for RUL estimation, and the projec-\n                                     tion in Figure 8 is illustrative only.",
+    "url": "https://mdpi-res.com/d_attachment/electronics/electronics-15-04916/article_deploy/electronics-15-04916.pdf"
+  }
+]

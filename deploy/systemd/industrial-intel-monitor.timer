@@ -1,0 +1,10 @@
+[Unit]
+Description=Industrial Intel runtime monitor every minute
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+Unit=industrial-intel-monitor.service
+
+[Install]
+WantedBy=timers.target

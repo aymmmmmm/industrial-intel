@@ -1,0 +1,61 @@
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="INTEL_", env_file=PROJECT_ROOT / ".env", extra="ignore")
+
+    database_url: str = "postgresql+psycopg2://intel:change-me@127.0.0.1:55439/intel"
+    redis_url: str = "redis://127.0.0.1:56379/0"
+    data_dir: Path = PROJECT_ROOT / "data"
+    cookie_secure: bool = False
+    allowed_origins: str = (
+        "http://127.0.0.1:5179,http://localhost:5179,http://127.0.0.1:8769,http://localhost:8769"
+    )
+    session_hours: int = 8
+    import_max_bytes: int = 12_000_000
+    import_max_pages: int = 100
+    dns_mode: Literal["system", "cloudflare"] = "system"
+    generation_enabled: bool = False
+    generation_provider: Literal["codex", "deepseek"] = "codex"
+    deepseek_api_key_file: Path = PROJECT_ROOT / "data/credentials/deepseek-api.key"
+    deepseek_model: str = "deepseek-flash"
+    deepseek_reasoning_effort: Literal["low", "high", "max"] = "low"
+    deepseek_timeout_seconds: int = Field(default=600, ge=30, le=1800)
+    deepseek_max_tokens: int = Field(default=16384, ge=1024, le=65536)
+    codex_binary: str = "/home/ym/.npm-global/bin/codex"
+    codex_model: str = "gpt-6.1-sol"
+    codex_reasoning_effort: Literal["low", "medium"] = "medium"
+    codex_timeout_seconds: int = Field(default=600, ge=30, le=1800)
+    generation_max_source_chars: int = Field(default=240000, ge=1000, le=300000)
+    collection_enabled: bool = False
+    collection_daily_generation_limit: int = Field(default=6, ge=1, le=100)
+    digest_max_source_chars: int = Field(default=240000, ge=10000, le=600000)
+    digest_max_articles: int = Field(default=60, ge=1, le=200)
+    digest_daily_automatic_limit: int = Field(default=2, ge=1, le=10)
+    wechat_appid: str = "wxd0654a28376cf863"
+    wechat_secret_file: Path = PROJECT_ROOT / "data/credentials/wechat-app-secret"
+    wechat_templates_file: Path = PROJECT_ROOT / "data/credentials/wechat-templates.json"
+    wechat_sending_enabled: bool = False
+    wechat_release_state: Literal["developer", "trial", "formal"] = "developer"
+    admin_dist: Path = PROJECT_ROOT / "admin/dist"
+
+    @property
+    def generation_model(self) -> str:
+        return self.deepseek_model if self.generation_provider == "deepseek" else self.codex_model
+
+    @property
+    def generation_effort(self) -> str:
+        return (
+            self.deepseek_reasoning_effort
+            if self.generation_provider == "deepseek"
+            else self.codex_reasoning_effort
+        )
+
+
+settings = Settings()

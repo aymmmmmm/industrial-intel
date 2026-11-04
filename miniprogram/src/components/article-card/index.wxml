@@ -1,0 +1,27 @@
+<button
+  class="card"
+  bindtap="open"
+  data-id="{{article.id}}"
+  data-report-id="{{reportId}}"
+>
+  <view class="row"
+    ><text class="category {{article.content.category}}"
+      >● {{article.categoryName}}</text
+    ><text class="read-state {{article.read_at ? '' : 'unread'}}"
+      >{{article.read_at ? '已读' : '未读'}}</text
+    ></view
+  >
+  <view class="meta"
+    >{{article.displayDate}} · {{article.content.publisher ||
+    '机构未注明'}}</view
+  >
+  <view class="title">{{article.content.title}}</view>
+  <view class="brief"
+    ><text class="label">解读</text
+    ><text>{{article.content.summary.reading}}</text></view
+  >
+  <view class="brief insight"
+    ><text class="label">洞察</text
+    ><text>{{article.content.summary.insight}}</text></view
+  >
+</button>

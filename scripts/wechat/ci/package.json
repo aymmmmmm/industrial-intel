@@ -1,0 +1,11 @@
+{
+  "name": "industrial-intel-wechat-release",
+  "private": true,
+  "scripts": {
+    "preview": "miniprogram-ci preview",
+    "upload": "miniprogram-ci upload"
+  },
+  "dependencies": {
+    "miniprogram-ci": "2.1.31"
+  }
+}

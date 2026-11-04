@@ -1,0 +1,83 @@
+<view class="head"
+  ><view class="h1">{{today}}</view
+  ><view wx:if="{{overview}}" class="sub"
+    >{{overview.total}} 篇已发布 · {{overview.unread}} 篇未读</view
+  ></view
+>
+<view class="tabs"
+  ><button
+    class="tab {{mode === 'daily' ? 'active' : ''}}"
+    data-id="daily"
+    bindtap="changeMode"
+  >
+    每日摘要</button
+  ><button
+    class="tab {{mode === 'latest' ? 'active' : ''}}"
+    data-id="latest"
+    bindtap="changeMode"
+  >
+    最新
+  </button></view
+>
+<page-state
+  loading="{{loading}}"
+  has-content="{{hasContent}}"
+  error="{{error}}"
+  auth-required="{{authRequired}}"
+  bindretry="retry"
+/>
+<block wx:if="{{!authRequired && hasContent}}"
+  ><view wx:if="{{mode === 'daily'}}" class="stack"
+    ><button
+      wx:if="{{daily}}"
+      class="panel"
+      style="width: 100%"
+      data-id="{{daily.id}}"
+      bindtap="openReport"
+    >
+      <view class="meta">最近已发布日报 · {{daily.period}}</view
+      ><view class="h2">{{daily.title}}</view><view>{{daily.lead}}</view
+      ><view class="meta"
+        >{{daily.theme_count}} 条解读 · {{daily.article_count}} 篇文章</view
+      ><view class="link">阅读全文 ›</view></button
+    ><view wx:else class="empty"
+      ><view>暂无已发布日报</view
+      ><button
+        class="secondary empty-action"
+        data-id="latest"
+        bindtap="changeMode"
+      >
+        阅读最新文章
+      </button></view
+    ><article-card
+      wx:for="{{dailyItems}}"
+      wx:key="id"
+      article="{{item}}"
+      report-id="{{daily.id}}"
+  /></view>
+  <block wx:else
+    ><scroll-view scroll-x class="chips"
+      ><button
+        wx:for="{{categories}}"
+        wx:key="id"
+        class="chip {{category === item.id ? 'active' : ''}}"
+        data-id="{{item.id}}"
+        bindtap="changeCategory"
+      >
+        {{item.name}}
+      </button></scroll-view
+    ><view class="stack"
+      ><article-card wx:for="{{items}}" wx:key="id" article="{{item}}" /><view
+        wx:if="{{!items.length}}"
+        class="empty"
+        >暂无已发布文章</view
+      ><button
+        wx:elif="{{items.length < total}}"
+        class="end"
+        bindtap="loadMore"
+      >
+        {{pageLoading ? '正在加载…' : '加载更多'}}</button
+      ><view wx:else class="end">已显示 {{items.length}} 篇</view></view
+    ></block
+  ></block
+>

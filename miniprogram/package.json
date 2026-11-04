@@ -1,0 +1,17 @@
+{
+  "name": "industrial-intel-miniprogram",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.cjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "build:phone": "node scripts/build-phone.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "miniprogram-api-typings": "5.2.3",
+    "miniprogram-simulate": "1.6.2",
+    "typescript": "5.9.3"
+  }
+}

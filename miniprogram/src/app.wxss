@@ -1,0 +1,362 @@
+page {
+  background: #f4f5f7;
+  color: #1d2129;
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 28rpx;
+  line-height: 1.6;
+}
+view,
+button,
+input,
+scroll-view {
+  box-sizing: border-box;
+}
+button {
+  margin: 0;
+  padding: 0;
+  font-size: inherit;
+  font-weight: 400;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border-radius: 0;
+  text-align: left;
+}
+button:not([size="mini"]) {
+  width: auto;
+  margin: 0;
+}
+button::after {
+  border: 0;
+}
+button[disabled] {
+  opacity: 0.5;
+}
+.head {
+  padding: 24rpx 32rpx;
+  background: #fff;
+}
+.h1 {
+  font-size: 44rpx;
+  line-height: 1.45;
+  font-weight: 700;
+}
+.h2 {
+  font-size: 34rpx;
+  font-weight: 650;
+  line-height: 1.5;
+}
+.sub,
+.muted {
+  color: #697586;
+  font-size: 26rpx;
+}
+.stack {
+  padding: 24rpx;
+}
+.panel {
+  background: #fff;
+  border-radius: 24rpx;
+  padding: 28rpx;
+  margin-bottom: 20rpx;
+}
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+.tabs {
+  display: flex;
+  gap: 40rpx;
+  background: #fff;
+  padding: 0 32rpx;
+  border-bottom: 1rpx solid #e5e6eb;
+}
+.tab {
+  padding: 20rpx 0;
+  color: #4e5969;
+  flex-shrink: 0;
+}
+.tab.active {
+  color: #1f5fd6;
+  font-weight: 600;
+  border-bottom: 4rpx solid #1f5fd6;
+}
+.chips {
+  white-space: nowrap;
+  padding: 24rpx;
+  width: 100%;
+}
+.chip {
+  display: inline-block;
+  font-size: 26rpx;
+  border: 1rpx solid #e5e6eb;
+  background: #fff;
+  padding: 20rpx 22rpx;
+  border-radius: 30rpx;
+  margin-right: 16rpx;
+}
+.chip.active {
+  background: #eaf1fd;
+  color: #1f5fd6;
+  border-color: #eaf1fd;
+}
+.primary,
+.secondary {
+  display: inline-block;
+  padding: 16rpx 28rpx;
+  border-radius: 12rpx;
+  text-align: center;
+}
+.primary {
+  color: #fff;
+  background: #1f5fd6;
+}
+.secondary {
+  color: #1f5fd6;
+  background: #eaf1fd;
+}
+.link {
+  color: #1f5fd6;
+  font-size: 26rpx;
+}
+.empty {
+  text-align: center;
+  padding: 60rpx 24rpx;
+  color: #697586;
+}
+.error {
+  color: #b33d32;
+  margin: 16rpx 0;
+}
+.end {
+  text-align: center;
+  color: #697586;
+  font-size: 24rpx;
+  padding: 24rpx;
+}
+.search {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+  background: #f4f5f7;
+  padding: 16rpx 24rpx;
+  border-radius: 16rpx;
+  margin-top: 24rpx;
+}
+.search input {
+  min-width: 0;
+  flex: 1;
+  font-size: 28rpx;
+}
+.article {
+  padding: 32rpx 36rpx 40rpx;
+  background: #fff;
+}
+.article-title {
+  font-size: 42rpx;
+  font-weight: 700;
+  line-height: 1.5;
+  margin: 16rpx 0;
+}
+.basis {
+  display: inline-block;
+  font-size: 24rpx;
+  background: #f2f3f5;
+  padding: 4rpx 16rpx;
+  border-radius: 8rpx;
+  margin-bottom: 20rpx;
+}
+.meta {
+  color: #697586;
+  font-size: 24rpx;
+  margin: 8rpx 0;
+}
+.tools {
+  display: flex;
+  gap: 20rpx;
+  margin-top: 32rpx;
+  flex-wrap: wrap;
+}
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+}
+.avatar {
+  border-radius: 50%;
+  width: 96rpx;
+  height: 96rpx;
+  background: #eaf1fd;
+  color: #1f5fd6;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  font-size: 38rpx;
+}
+.stats {
+  display: flex;
+  padding-top: 32rpx;
+  margin-top: 28rpx;
+  border-top: 1rpx solid #e5e6eb;
+}
+.stat {
+  flex: 1;
+  text-align: center;
+  color: #697586;
+  font-size: 26rpx;
+}
+.stat .number {
+  color: #1d2129;
+  font-size: 40rpx;
+  font-weight: 600;
+}
+.menu {
+  display: flex;
+  justify-content: space-between;
+  padding: 26rpx 0;
+  border-bottom: 1rpx solid #f2f3f5;
+  width: 100%;
+}
+.menu:last-child {
+  border-bottom: 0;
+}
+.input {
+  border: 1rpx solid #e5e6eb;
+  padding: 20rpx;
+  border-radius: 12rpx;
+  margin: 12rpx 0 28rpx;
+  height: 90rpx;
+}
+.topic-name {
+  font-size: 32rpx;
+  font-weight: 650;
+}
+.follow {
+  flex-shrink: 0;
+  color: #1f5fd6;
+  padding: 20rpx 20rpx;
+  border: 1rpx solid #dbe5f7;
+  border-radius: 26rpx;
+  font-size: 24rpx;
+}
+.theme {
+  border-top: 1rpx solid #e5e6eb;
+  padding-top: 32rpx;
+  margin-top: 32rpx;
+}
+.source-link {
+  color: #1f5fd6;
+  padding: 14rpx 0;
+  overflow-wrap: break-word;
+}
+
+button.link {
+  min-height: 88rpx;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.primary,
+.secondary,
+.follow {
+  min-height: 88rpx;
+}
+button.empty-action {
+  margin: 24rpx auto 0;
+}
+.topic-entry {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.meta,
+.article-title {
+  overflow-wrap: break-word;
+}
+.search {
+  padding: 0 20rpx;
+  gap: 16rpx;
+}
+.search input {
+  min-height: 88rpx;
+}
+.reading-page {
+  padding-bottom: calc(160rpx + env(safe-area-inset-bottom));
+}
+.reading-nav {
+  display: flex;
+  border-top: 1rpx solid #e5e6eb;
+  border-bottom: 1rpx solid #e5e6eb;
+  margin: 12rpx 0 28rpx;
+}
+.reading-nav button {
+  flex: 1;
+  min-height: 88rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #1f5fd6;
+}
+.reading-actions {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom));
+  background: #fff;
+  border-top: 1rpx solid #e5e6eb;
+  z-index: 30;
+}
+.action-buttons {
+  display: flex;
+  gap: 16rpx;
+}
+.action-buttons button {
+  flex: 1;
+  padding: 16rpx 8rpx;
+}
+.action-error {
+  color: #b33d32;
+  font-size: 24rpx;
+  margin-bottom: 12rpx;
+  max-height: 100rpx;
+  overflow-y: auto;
+}
+.source-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  min-height: 100rpx;
+}
+.report-contents {
+  margin-top: 32rpx;
+  padding: 24rpx;
+  background: #f4f7fc;
+  border-radius: 16rpx;
+}
+.report-contents button {
+  display: flex;
+  align-items: baseline;
+  gap: 16rpx;
+  min-height: 88rpx;
+  padding: 20rpx 0;
+  border-bottom: 1rpx solid #e5e6eb;
+}
+.report-contents button:last-child {
+  border-bottom: 0;
+}
+.report-contents button text:nth-child(2) {
+  flex: 1;
+}
+.contents-number {
+  color: #1f5fd6;
+  font-weight: 600;
+}
+
+.reading-page.with-action-error {
+  padding-bottom: calc(270rpx + env(safe-area-inset-bottom));
+}

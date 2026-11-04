@@ -1,0 +1,485 @@
+"""One-off WeChat subscription delivery with explicit unknown-outcome handling."""
+
+import json
+import re
+from datetime import timedelta
+from typing import Literal
+from zoneinfo import ZoneInfo
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
+from .auth import require_admin, require_member
+from .config import settings
+from .content import audit
+from .db import get_db, SessionLocal
+from .models import (
+    Member,
+    WechatBinding,
+    NotificationGrant,
+    Notification,
+    ReaderPreferences,
+    Article,
+    ArticleVersion,
+    DigestIssue,
+    DigestVersion,
+    now,
+)
+from .schemas import StrictModel
+from .worker import celery
+
+router = APIRouter()
+Kind = Literal["daily", "weekly", "major"]
+
+
+class DeliveryError(Exception):
+    def __init__(self, message, uncertain=False):
+        super().__init__(message)
+        self.uncertain = uncertain
+
+
+def templates():
+    try:
+        value = json.loads(settings.wechat_templates_file.read_text())
+        result = {}
+        for kind in ("daily", "weekly", "major"):
+            t = value.get(kind, {})
+            fields = t.get("fields", {})
+            template_id = t.get("id", "")
+            if not isinstance(template_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", template_id):
+                continue
+            if (
+                isinstance(fields, dict)
+                and fields
+                and all(
+                    (re.fullmatch(r"thing[0-9]+", k) and v in {"title", "kind"})
+                    or (re.fullmatch(r"(?:time|date)[0-9]+", k) and v == "time")
+                    for k, v in fields.items()
+                )
+            ):
+                result[kind] = t
+        return result
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def secret():
+    try:
+        p = settings.wechat_secret_file
+        if p.stat().st_mode & 0o077:
+            raise OSError()
+        value = p.read_text().strip()
+        if not value:
+            raise OSError()
+        return value
+    except OSError:
+        raise DeliveryError("AppSecret 未配置或文件权限不符合要求") from None
+
+
+def configured():
+    try:
+        secret()
+        return bool(templates())
+    except DeliveryError:
+        return False
+
+
+def configuration_message():
+    try:
+        secret()
+    except DeliveryError:
+        return "服务端 AppSecret 尚未配置或不可读取；当前不会发送微信通知"
+    if not templates():
+        return "服务端密钥已配置，尚未配置可用订阅模板；当前不会发送微信通知"
+    return (
+        "发送已启用；每次订阅仅授权一条通知"
+        if settings.wechat_sending_enabled
+        else "微信配置已就绪，消息发送未启用"
+    )
+
+
+def wx_call(path, *, payload=None, params=None, sending=False):
+    try:
+        with httpx.Client(timeout=15, trust_env=False) as client:
+            response = (
+                client.post("https://api.weixin.qq.com" + path, json=payload, params=params)
+                if payload is not None
+                else client.get("https://api.weixin.qq.com" + path, params=params)
+            )
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError()
+            return data
+    except (httpx.HTTPError, ValueError):
+        # A lost response is not proof of failed delivery; never automatically replay it.
+        raise DeliveryError(
+            "微信响应未确认，请核对后处理" if sending else "微信服务暂不可用", uncertain=sending
+        ) from None
+
+
+def send_message(binding, grant, item):
+    token = wx_call(
+        "/cgi-bin/stable_token",
+        payload={
+            "grant_type": "client_credential",
+            "appid": settings.wechat_appid,
+            "secret": secret(),
+            "force_refresh": False,
+        },
+    )
+    if not token.get("access_token"):
+        raise DeliveryError("微信凭据校验失败，未发送消息；错误码 " + str(token.get("errcode", "unknown")))
+    template = templates().get(item.kind)
+    if not template or template["id"] != grant.template_id:
+        raise DeliveryError("订阅模板已变化，请重新授权")
+    values = {
+        "title": item.title[:20],
+        "time": now().astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M"),
+        "kind": {"daily": "每日摘要", "weekly": "每周情报", "major": "重要文章"}[item.kind],
+    }
+    result = wx_call(
+        "/cgi-bin/message/subscribe/send",
+        params={"access_token": token["access_token"]},
+        payload={
+            "touser": binding.openid,
+            "template_id": grant.template_id,
+            "page": item.page,
+            "miniprogram_state": settings.wechat_release_state,
+            "lang": "zh_CN",
+            "data": {
+                k: {"value": values[v][:10] if k.startswith("date") else values[v]}
+                for k, v in template["fields"].items()
+            },
+        },
+        sending=True,
+    )
+    if result.get("errcode") != 0:
+        raise DeliveryError(
+            "微信拒绝发送，错误码 " + str(result.get("errcode", "unknown")), uncertain="errcode" not in result
+        )
+
+
+@router.get("/api/reader/notifications")
+def reader_status(member: Member = Depends(require_member), db: Session = Depends(get_db)):
+    conf = configured()
+    ts = templates() if conf else {}
+    bound = db.get(WechatBinding, member.id) is not None
+    grants = {
+        k: db.scalar(
+            select(func.count())
+            .select_from(NotificationGrant)
+            .where(
+                NotificationGrant.member_id == member.id,
+                NotificationGrant.kind == k,
+                NotificationGrant.status == "accepted",
+            )
+        )
+        for k in ts
+    }
+    return {
+        "configured": conf,
+        "sending_enabled": settings.wechat_sending_enabled and conf,
+        "bound": bound,
+        "templates": {k: v["id"] for k, v in ts.items()},
+        "grants": grants,
+        "message": configuration_message(),
+    }
+
+
+class Bind(StrictModel):
+    code: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/api/reader/notifications/bind")
+def bind(data: Bind, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+    if not configured():
+        raise HTTPException(503, "微信通知尚未配置")
+    try:
+        result = wx_call(
+            "/sns/jscode2session",
+            params={
+                "appid": settings.wechat_appid,
+                "secret": secret(),
+                "js_code": data.code,
+                "grant_type": "authorization_code",
+            },
+        )
+    except DeliveryError as exc:
+        raise HTTPException(503, str(exc)) from None
+    openid = result.get("openid")
+    if not isinstance(openid, str) or not openid or len(openid) > 128:
+        raise HTTPException(422, "微信登录凭据无效，请重试")
+    old = db.get(WechatBinding, member.id)
+    other = db.scalar(select(WechatBinding).where(WechatBinding.openid == openid))
+    if (other and other.member_id != member.id) or (old and old.openid != openid):
+        raise HTTPException(409, "账号已绑定其他微信或此微信已有阅读账号")
+    if not old:
+        db.add(WechatBinding(member_id=member.id, openid=openid))
+        audit(db, member, "wechat.bind", member.id)
+        db.commit()
+    return reader_status(member, db)
+
+
+class Prepare(StrictModel):
+    kind: Kind
+
+
+@router.post("/api/reader/notifications/prepare")
+def prepare(data: Prepare, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+    t = templates().get(data.kind) if configured() else None
+    if not t or not db.get(WechatBinding, member.id):
+        raise HTTPException(409, "请先完成通知配置和微信绑定")
+    old = db.scalar(
+        select(NotificationGrant).where(
+            NotificationGrant.member_id == member.id,
+            NotificationGrant.kind == data.kind,
+            NotificationGrant.status == "pending",
+            NotificationGrant.expires_at > now(),
+        )
+    )
+    if old:
+        return {"id": old.id, "template_id": old.template_id}
+    grant = NotificationGrant(
+        member_id=member.id, kind=data.kind, template_id=t["id"], expires_at=now() + timedelta(minutes=10)
+    )
+    db.add(grant)
+    db.commit()
+    return {"id": grant.id, "template_id": grant.template_id}
+
+
+class Consent(StrictModel):
+    result: Literal["accept", "reject", "ban", "filter"]
+
+
+@router.post("/api/reader/notifications/grants/{grant_id}")
+def consent(
+    grant_id: str, data: Consent, member: Member = Depends(require_member), db: Session = Depends(get_db)
+):
+    grant = db.scalar(
+        select(NotificationGrant)
+        .where(NotificationGrant.id == grant_id, NotificationGrant.member_id == member.id)
+        .with_for_update()
+    )
+    if not grant:
+        raise HTTPException(404, "授权请求不存在")
+    if grant.status != "pending":
+        return {"status": grant.status}
+    if grant.expires_at < now():
+        raise HTTPException(409, "授权请求已过期，请重试")
+    grant.status = "accepted" if data.result == "accept" else "rejected"
+    audit(db, member, "wechat.consent", grant.id, {"result": data.result})
+    db.commit()
+    return {"status": grant.status}
+
+
+def target(db, kind, target_id):
+    if kind == "major":
+        obj = db.get(Article, target_id)
+        version = (
+            db.scalar(
+                select(ArticleVersion).where(
+                    ArticleVersion.article_id == target_id, ArticleVersion.number == obj.published_version
+                )
+            )
+            if obj
+            else None
+        )
+        page = "pages/article/index?id=" + target_id
+    else:
+        obj = db.get(DigestIssue, target_id)
+        if obj and obj.kind != kind:
+            return None
+        version = (
+            db.scalar(
+                select(DigestVersion).where(
+                    DigestVersion.issue_id == target_id, DigestVersion.number == obj.published_version
+                )
+            )
+            if obj
+            else None
+        )
+        page = "pages/report/index?id=" + target_id
+    if not obj or obj.status != "published" or not version:
+        return None
+    if kind != "major":
+        from .digests import issue_data
+
+        try:
+            issue_data(db, obj, public=True)
+        except HTTPException:
+            return None
+    return obj, version.content["title"], page
+
+
+def enqueue(db, kind, target_id):
+    found = target(db, kind, target_id)
+    if not found:
+        raise HTTPException(409, "只有已发布且来源可读的内容才能通知")
+    obj, title, page = found
+    # Serialize competing publishers and explicit dispatch requests on the content row.
+    db.scalar(select(type(obj)).where(type(obj).id == obj.id).with_for_update())
+    count = 0
+    for member in db.scalars(
+        select(Member)
+        .join(ReaderPreferences)
+        .where(Member.active.is_(True), getattr(ReaderPreferences, kind).is_(True))
+    ):
+        if db.scalar(
+            select(Notification.id).where(
+                Notification.member_id == member.id,
+                Notification.kind == kind,
+                Notification.target_id == target_id,
+            )
+        ):
+            continue
+        db.add(
+            Notification(
+                member_id=member.id,
+                kind=kind,
+                target_id=target_id,
+                target_version=obj.published_version,
+                title=title,
+                page=page,
+            )
+        )
+        count += 1
+    return count
+
+
+class Enqueue(Prepare):
+    target_id: str = Field(min_length=36, max_length=36)
+
+
+@router.post("/api/admin/notifications")
+def queue(data: Enqueue, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    count = enqueue(db, data.kind, data.target_id)
+    audit(db, member, "notifications.enqueue", data.target_id, {"kind": data.kind, "created": count})
+    db.commit()
+    return {"created": count}
+
+
+@router.get("/api/admin/notifications")
+def overview(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    return {
+        "configured": configured(),
+        "sending_enabled": settings.wechat_sending_enabled,
+        "message": configuration_message(),
+        "items": [
+            {
+                k: getattr(n, k)
+                for k in (
+                    "id",
+                    "kind",
+                    "target_id",
+                    "title",
+                    "page",
+                    "status",
+                    "error",
+                    "attempts",
+                    "created_at",
+                    "finished_at",
+                )
+            }
+            for n in db.scalars(select(Notification).order_by(Notification.created_at.desc()).limit(100))
+        ],
+    }
+
+
+@router.post("/api/admin/notifications/{item_id}/retry")
+def retry(item_id: str, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    item = db.scalar(select(Notification).where(Notification.id == item_id).with_for_update())
+    if not item or item.status not in {"failed", "blocked"} or item.attempts >= 3:
+        raise HTTPException(409, "仅确定失败或等待配置的通知可重试；送达未知的记录不可重发")
+    item.status, item.error, item.next_attempt_at = "queued", None, now()
+    audit(db, member, "notifications.retry", item.id)
+    db.commit()
+    return {"status": item.status}
+
+
+def deliver(item_id):
+    with SessionLocal() as db:
+        member_id = db.scalar(select(Notification.member_id).where(Notification.id == item_id))
+        if not member_id:
+            return
+        # Match the account-before-notification order of authenticated writes.
+        member = db.scalar(select(Member).where(Member.id == member_id).with_for_update())
+        item = db.scalar(select(Notification).where(Notification.id == item_id).with_for_update())
+        if not item or item.status not in {"queued", "blocked"}:
+            return
+        item.next_attempt_at = now() + timedelta(minutes=5)
+        prefs = db.get(ReaderPreferences, item.member_id)
+        found = target(db, item.kind, item.target_id)
+        if not member.active or not prefs or not getattr(prefs, item.kind) or not found:
+            item.status, item.error = "cancelled", "账号停用、偏好关闭或内容已撤回"
+            db.commit()
+            return
+        if now() - item.created_at > timedelta(days=2 if item.kind != "weekly" else 8):
+            item.status, item.error = "cancelled", "通知已过期，未发送旧内容"
+            db.commit()
+            return
+        binding = db.get(WechatBinding, item.member_id)
+        t = templates().get(item.kind)
+        grant = (
+            db.get(NotificationGrant, item.grant_id)
+            if item.grant_id
+            else db.scalar(
+                select(NotificationGrant)
+                .where(
+                    NotificationGrant.member_id == item.member_id,
+                    NotificationGrant.kind == item.kind,
+                    NotificationGrant.status == "accepted",
+                    NotificationGrant.template_id == (t or {}).get("id", ""),
+                )
+                .order_by(NotificationGrant.created_at)
+                .with_for_update()
+                .limit(1)
+            )
+        )
+        if not settings.wechat_sending_enabled or not configured() or not binding or not grant:
+            item.status, item.error = "blocked", "等待发送配置、微信绑定或一次性订阅授权"
+            db.commit()
+            return
+        obj, item.title, item.page = found
+        item.target_version = obj.published_version
+        item.grant_id, grant.status = grant.id, "reserved"
+        item.status, item.started_at, item.error = "sending", now(), None
+        item.attempts += 1
+        db.commit()
+        try:
+            send_message(binding, grant, item)
+            item.status, grant.status = "sent", "consumed"
+        except DeliveryError as exc:
+            item.status, item.error = ("unknown" if exc.uncertain else "failed"), str(exc)
+            grant.status = "consumed" if exc.uncertain else "reserved"
+        except Exception:
+            item.status, item.error, grant.status = "unknown", "发送过程异常，未自动重试", "consumed"
+        item.finished_at = now()
+        db.commit()
+
+
+@celery.task(name="industrial_intel.notification_tick")
+def tick():
+    with SessionLocal() as db:
+        for item in db.scalars(
+            select(Notification).where(
+                Notification.status == "sending", Notification.started_at < now() - timedelta(minutes=5)
+            )
+        ):
+            item.status, item.error, item.finished_at = (
+                "unknown",
+                "发送执行中断，送达结果未知，未自动重试",
+                now(),
+            )
+        db.commit()
+        ids = list(
+            db.scalars(
+                select(Notification.id)
+                .where(Notification.status.in_(["queued", "blocked"]), Notification.next_attempt_at <= now())
+                .order_by(Notification.created_at)
+                .limit(2)
+            )
+        )
+    for item_id in ids:
+        deliver(item_id)

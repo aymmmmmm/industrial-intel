@@ -1,0 +1,188 @@
+from datetime import date
+from io import BytesIO
+from types import SimpleNamespace
+
+import pytest
+from reportlab.pdfgen import canvas
+
+from app.paper_source import resolve_paper, paper_identity, parse_full_html, PARSER_VERSION
+from app.extraction import ImportFailure
+from app.generation import source_snapshot, GenerationInput
+from app.codex_provider import GenerationFailure
+from app import worker
+
+ABS = b'<meta name="citation_arxiv_id" content="2611.05325"><meta name="citation_title" content="Test Paper"><meta name="citation_date" content="2026/11/03"><blockquote class="abstract">This abstract alone cannot support the experimental details of the paper.</blockquote>'
+URL = "https://arxiv.org/abs/2611.05325"
+FULL = (
+    '<article class="ltx_document"><h1>Test Paper</h1><section id="S1"><h2>Methods</h2><div class="ltx_para"><p>'
+    + "training method and experiments. " * 45
+    + '<math alttext="L=96">duplicate math L=96</math></p></div><table><tr><th>Model</th><th>MSE</th></tr><tr><td>Proposed</td><td>0.5</td></tr></table></section><section id="A1"><h2>Appendix</h2><p>Negative result: routing does not improve every dataset.</p></section></article>'
+).encode()
+
+
+def test_resolve_full_html_keeps_date_appendix_math_and_table():
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return FULL, "text/html", url + "v1"
+
+    raw, media, url, parsed = resolve_paper(URL, (ABS, "text/html", URL), fetch)
+    assert calls == ["https://arxiv.org/html/2611.05325"]
+    assert parsed["published_date"] == date(2026, 11, 3)
+    assert parsed["parser_version"] == PARSER_VERSION
+    text = " ".join(b["text"] for b in parsed["blocks"])
+    assert text.count("L=96") == 1 and "Negative result" in text
+    assert "Proposed | 0.5" in text
+    assert not any("仅提取" in w for w in parsed["warnings"])
+
+
+def test_pdf_fallback_does_not_fallback_to_abstract():
+    stream = BytesIO()
+    pdf = canvas.Canvas(stream)
+    for i in range(35):
+        pdf.drawString(
+            40, 780 - i * 20, "Full paper experimental evidence with negative results and test conditions."
+        )
+    pdf.save()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if "/html/" in url:
+            raise ImportFailure("HTML unavailable")
+        return stream.getvalue(), "application/pdf", url
+
+    _, media, _, parsed = resolve_paper(URL, (ABS, "text/html", URL), fetch)
+    assert len(calls) == 2 and media == "application/pdf"
+    assert parsed["blocks"][0]["page"] == 1 and parsed["published_date"] == date(2026, 11, 3)
+    with pytest.raises(ImportFailure, match="未降级为摘要"):
+        resolve_paper(URL, (ABS, "text/html", URL), lambda url: (ABS, "text/html", url))
+
+
+def test_wrong_paper_or_version_rejected():
+    for target in [
+        "https://arxiv.org/html/2611.99999v1",
+        "https://arxiv.org/html/2611.05325v2",
+        "https://evil.example/html/2611.05325v1",
+    ]:
+        with pytest.raises(ImportFailure, match="未降级为摘要"):
+            resolve_paper(URL + "v1", (ABS, "text/html", URL + "v1"), lambda url: (FULL, "text/html", target))
+
+
+def test_paper_identity_across_formats_and_versions():
+    from app.schemas import ArticleCreate, ArticleContent
+
+    for url in [
+        URL,
+        URL + "v1",
+        "https://arxiv.org/html/2611.05325v2",
+        "https://arxiv.org/pdf/2611.05325.pdf",
+    ]:
+        assert paper_identity(url) == URL
+        assert (
+            ArticleCreate(
+                event_key=url, content=ArticleContent(title="test", category="timeseries")
+            ).event_key
+            == URL
+        )
+    assert paper_identity("https://evil.example/abs/2611.05325") != "https://arxiv.org/abs/2611.05325"
+
+
+def test_old_abstract_rejected_fulltext_kept_and_preprint_nature():
+    parsed = parse_full_html(FULL)
+    version = SimpleNamespace(id="doc", final_url="https://arxiv.org/html/2611.05325v1", **parsed)
+    data = GenerationInput(
+        document_version_id="doc",
+        category="timeseries",
+        publisher="arXiv",
+        nature="abstract",
+        request_key="test-fulltext",
+    )
+    source = source_snapshot(version, data)
+    assert source["nature"] == "preprint" and source["coverage"] == "fulltext"
+    assert source["blocks"] == parsed["blocks"]
+    version.parser_version = "v4"
+    with pytest.raises(GenerationFailure, match="重新导入"):
+        source_snapshot(version, data)
+
+
+def test_actual_import_worker_uses_fulltext_and_records_failures(admin, monkeypatch):
+    client, _, _ = admin
+    monkeypatch.setattr(worker, "download", lambda url: (ABS if "/abs/" in url else FULL, "text/html", url))
+    task = client.post("/api/admin/imports", json={"url": URL, "request_key": "fulltext-worker"}).json()
+    worker.import_document.run(task["id"])
+    result = client.get("/api/admin/imports").json()["items"][0]
+    assert result["status"] == "succeeded"
+    doc = client.get("/api/admin/documents/" + result["version_id"]).json()
+    assert doc["parser_version"] == PARSER_VERSION and "/html/" in doc["final_url"]
+    monkeypatch.setattr(worker, "download", lambda url: (ABS, "text/html", url))
+    task = client.post("/api/admin/imports", json={"url": URL, "request_key": "fulltext-failure"}).json()
+    worker.import_document.run(task["id"])
+    result = client.get("/api/admin/imports").json()["items"][0]
+    assert result["status"] == "failed" and "未降级为摘要" in result["error"]
+
+
+def test_evidence_alignment_restores_only_exact_words_and_unique_source():
+    from app.generation import align_evidence, GeneratedEvidence
+
+    blocks = {
+        "block-1": {"text": "Stage\u00a02 learns\nfrom training endpoints."},
+        "block-2": {"text": "Other experiment."},
+    }
+    evidence = GeneratedEvidence(
+        key="e1",
+        block_id="block-1",
+        quote="Stage 2 learns from training endpoints.",
+        claim="原文事实",
+        conditions="",
+    )
+    align_evidence(evidence, blocks)
+    assert evidence.quote == blocks["block-1"]["text"]
+    evidence.block_id = "block-2"
+    align_evidence(evidence, blocks)
+    assert evidence.block_id == "block-1"
+    evidence.quote = "Stage 2 learns from test endpoints."
+    align_evidence(evidence, blocks)
+    assert evidence.quote not in blocks["block-1"]["text"]
+    evidence.block_id = "missing"
+    evidence.quote = "Other experiment."
+    blocks["block-3"] = blocks["block-2"].copy()
+    align_evidence(evidence, blocks)
+    assert evidence.block_id == "missing"
+
+
+def test_phm_public_pdf_fulltext_and_metadata():
+    stream = BytesIO()
+    pdf = canvas.Canvas(stream)
+    for i in range(30):
+        pdf.drawString(
+            40, 780 - i * 20, "Methods experiments vibration conditions industrial machine test results."
+        )
+    pdf.save()
+    url = "https://papers.phmsociety.org/index.php/ijphm/article/view/4735"
+    pdf_url = "https://papers.phmsociety.org/index.php/ijphm/article/download/4735/2989"
+    meta = f'<meta name="citation_title" content="PHM study"><meta name="citation_date" content="2026/09/11"><meta name="citation_pdf_url" content="{pdf_url}">'.encode()
+    _, _, resolved, parsed = resolve_paper(
+        url, (meta, "text/html", url), lambda u: (stream.getvalue(), "application/pdf", u)
+    )
+    assert resolved == pdf_url and paper_identity(resolved) == url
+    assert parsed["parser_version"] == "phm-fulltext-v1" and parsed["published_date"] == date(2026, 9, 11)
+    version = SimpleNamespace(id="doc", final_url=pdf_url, **parsed)
+    data = GenerationInput(
+        document_version_id="doc",
+        category="phm",
+        publisher="IJPHM",
+        nature="abstract",
+        request_key="phm-fulltext-test",
+    )
+    assert source_snapshot(version, data)["nature"] == "paper"
+    version.parser_version = "v4"
+    with pytest.raises(GenerationFailure):
+        source_snapshot(version, data)
+    with pytest.raises(ImportFailure):
+        resolve_paper(
+            url,
+            (meta.replace(b"4735/2989", b"9999/2989"), "text/html", url),
+            lambda u: pytest.fail("wrong PDF must not fetch"),
+        )

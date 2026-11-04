@@ -1,0 +1,305 @@
+import logging
+import fcntl
+import json
+from pydantic import ValidationError
+from datetime import timedelta
+from urllib.parse import urlsplit
+
+from celery import Celery
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from .config import settings
+from .db import SessionLocal
+from .extraction import ImportFailure, canonical_url, download, parse_document
+from .models import (
+    Document,
+    DocumentVersion,
+    ImportTask,
+    Source,
+    now,
+    GenerationTask,
+    Member,
+    CollectionItem,
+    CollectionPlan,
+)
+from .paper_source import arxiv_id, resolve_paper
+from . import generation
+from .codex_provider import GenerationFailure, run_codex
+from .deepseek_provider import run_deepseek
+
+logger = logging.getLogger(__name__)
+celery = Celery(
+    "industrial_intel",
+    broker=settings.redis_url,
+    include=["app.collection_worker", "app.digest_worker", "app.notifications", "app.discovery"],
+)
+celery.conf.update(
+    beat_schedule={
+        "notification-delivery": {"task": "industrial_intel.notification_tick", "schedule": 60.0},
+        "source-discovery": {"task": "industrial_intel.discovery_tick", "schedule": 300.0},
+        "fixed-source-checks": {"task": "industrial_intel.collection_tick", "schedule": 60.0},
+        "digest-periods": {"task": "industrial_intel.digest_tick", "schedule": 60.0},
+    },
+    timezone="UTC",
+    task_serializer="json",
+    task_routes={
+        "industrial_intel.generate_article": {"queue": "generation"},
+        "industrial_intel.generate_digest": {"queue": "generation"},
+    },
+    accept_content=["json"],
+    task_acks_late=True,
+    worker_prefetch_multiplier=1,
+    task_soft_time_limit=100,
+    task_time_limit=120,
+    task_reject_on_worker_lost=True,
+    broker_connection_retry_on_startup=True,
+)
+
+
+def dispatch(task_id: str) -> bool:
+    try:
+        import_document.apply_async(args=[task_id], retry=False)
+        return True
+    except Exception:
+        logger.warning("Import dispatch unavailable; task remains queued", exc_info=True)
+        return False
+
+
+def store_document(db, raw: bytes, media: str, final_url: str, parsed=None):
+    parsed = parsed if parsed is not None else parse_document(raw, media)
+    url = canonical_url(final_url)
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    source = db.scalar(select(Source).where(Source.url == origin))
+    if not source:
+        source = Source(name=parts.hostname, url=origin)
+        db.add(source)
+        db.flush()
+    document = db.scalar(select(Document).where(Document.canonical_url == url))
+    if not document:
+        document = Document(source_id=source.id, canonical_url=url, title=parsed["title"])
+        db.add(document)
+        db.flush()
+    version = db.scalar(
+        select(DocumentVersion).where(
+            DocumentVersion.document_id == document.id,
+            DocumentVersion.content_hash == parsed["content_hash"],
+            DocumentVersion.parser_version == parsed["parser_version"],
+        )
+    )
+    if version:
+        return version
+    raw_dir = settings.data_dir / "originals"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    filename = parsed["content_hash"] + (".pdf" if media == "application/pdf" else ".html")
+    (raw_dir / filename).write_bytes(raw)
+    version = DocumentVersion(
+        document_id=document.id, final_url=url, media_type=media, raw_path=f"originals/{filename}", **parsed
+    )
+    db.add(version)
+    db.flush()
+    return version
+
+
+@celery.task(name="industrial_intel.import_document")
+def import_document(task_id: str):
+    with SessionLocal() as db:
+        claimed = db.execute(
+            update(ImportTask)
+            .where(ImportTask.id == task_id, ImportTask.status == "queued")
+            .values(status="processing", started_at=now(), error=None, attempts=ImportTask.attempts + 1)
+        )
+        db.commit()
+        if claimed.rowcount != 1:
+            return
+        url = db.get(ImportTask, task_id).url
+    try:
+        raw, media, final_url, parsed = resolve_paper(url, download(url), download)
+        # A concurrent import of the same source may win a uniqueness constraint.
+        for attempt in range(2):
+            with SessionLocal() as db:
+                try:
+                    version = store_document(db, raw, media, final_url, parsed)
+                    task = db.get(ImportTask, task_id)
+                    task.version_id = version.id
+                    task.status = "succeeded"
+                    task.finished_at = now()
+                    db.commit()
+                    return
+                except IntegrityError:
+                    if attempt:
+                        raise
+    except Exception as exc:
+        logger.exception("Import failed for task %s", task_id)
+        reason = str(exc) if isinstance(exc, ImportFailure) else "解析或保存失败，请检查原文格式与后台日志"
+        with SessionLocal() as db:
+            task = db.get(ImportTask, task_id)
+            task.status, task.error, task.finished_at = "failed", reason, now()
+            db.commit()
+
+
+def recover_tasks():
+    """Recover tasks after a worker restart without duplicating completed imports."""
+    with SessionLocal() as db:
+        db.execute(
+            update(ImportTask)
+            .where(ImportTask.status == "processing", ImportTask.started_at < now() - timedelta(minutes=5))
+            .values(status="failed", error="执行中断，可重新导入", finished_at=now())
+        )
+        db.commit()
+        pending = db.scalars(select(ImportTask.id).where(ImportTask.status == "queued")).all()
+    return sum(dispatch(task_id) for task_id in pending)
+
+
+def dispatch_generation(task_id: str) -> bool:
+    try:
+        generate_article.apply_async(args=[task_id], retry=False)
+        return True
+    except Exception:
+        logger.warning("Generation dispatch unavailable; task remains queued", exc_info=True)
+        return False
+
+
+def run_generation(task, run_dir):
+    if task.provider == "deepseek":
+        return run_deepseek(
+            run_dir,
+            task.model,
+            task.reasoning_effort,
+            settings.deepseek_timeout_seconds,
+            settings.deepseek_api_key_file,
+            settings.deepseek_max_tokens,
+        )
+    if task.provider == "codex":
+        return run_codex(
+            settings.codex_binary, run_dir, task.model, task.reasoning_effort, settings.codex_timeout_seconds
+        )
+    raise GenerationFailure("unknown_provider", "生成任务的模型服务未配置，未调用模型")
+
+
+@celery.task(
+    name="industrial_intel.generate_article",
+    soft_time_limit=1860,
+    time_limit=1890,
+    acks_late=False,
+    reject_on_worker_lost=False,
+)
+def generate_article(task_id: str):
+    # A host-wide application lock also covers accidental duplicate worker processes.
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with (settings.data_dir / "generation.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            generate_article.apply_async(args=[task_id], countdown=15, retry=False)
+            return
+        with SessionLocal() as db:
+            claimed = db.execute(
+                update(GenerationTask)
+                .where(GenerationTask.id == task_id, GenerationTask.status == "queued")
+                .values(
+                    status="processing",
+                    attempts=GenerationTask.attempts + 1,
+                    started_at=now(),
+                    error=None,
+                    error_code=None,
+                    usage=None,
+                    validation=None,
+                )
+            )
+            db.commit()
+            if claimed.rowcount != 1:
+                return
+            task = db.get(GenerationTask, task_id)
+            attempt = task.attempts
+        run_dir = None
+        try:
+            if not settings.generation_enabled:
+                raise GenerationFailure("disabled", "自动生成已停用")
+            if (
+                arxiv_id(task.source_snapshot.get("url", ""))
+                or urlsplit(task.source_snapshot.get("url", "")).hostname == "papers.phmsociety.org"
+            ) and task.source_snapshot.get("coverage") != "fulltext":
+                raise GenerationFailure("fulltext_required", "任务冻结的是旧版论文摘要，请重新导入全文后生成")
+            with SessionLocal() as db:
+                member = db.get(Member, task.requested_by)
+                if not member or not member.active or member.role != "admin":
+                    raise GenerationFailure("member_disabled", "提交任务的管理员已停用或失去权限")
+            with SessionLocal() as db:
+                item = db.scalar(select(CollectionItem).where(CollectionItem.generation_id == task.id))
+                if item:
+                    plan = db.get(CollectionPlan, item.plan_id)
+                    if not settings.collection_enabled or not plan.enabled:
+                        raise GenerationFailure("collection_paused", "固定来源已暂停，未调用模型")
+            run_dir = generation.prepare_run(task)
+            raw, usage = run_generation(task, run_dir)
+            with SessionLocal() as db:
+                task = db.get(GenerationTask, task_id)
+                task.usage = usage
+                db.commit()
+            with SessionLocal() as db:
+                task = db.scalar(select(GenerationTask).where(GenerationTask.id == task_id).with_for_update())
+                if task.status != "processing" or task.attempts != attempt:
+                    return
+                member = db.get(Member, task.requested_by)
+                if not member.active or member.role != "admin":
+                    raise GenerationFailure("member_disabled", "管理员权限已变更，未保存文章")
+                generation.save_draft(db, task, raw, member)
+                task.status, task.finished_at = "succeeded", now()
+                db.commit()
+        except Exception as exc:
+            logger.exception("Generation failed for task %s", task_id)
+            if isinstance(exc, GenerationFailure):
+                code, reason = exc.code, str(exc)
+            elif isinstance(exc, ValidationError):
+                code, reason = "invalid_schema", "生成结果不符合文章格式，未保存文章；请检查任务结果"
+            else:
+                code, reason = "generation_error", "生成或保存失败，请检查任务日志；未自动重试"
+            with SessionLocal() as db:
+                db.execute(
+                    update(GenerationTask)
+                    .where(
+                        GenerationTask.id == task_id,
+                        GenerationTask.status == "processing",
+                        GenerationTask.attempts == attempt,
+                    )
+                    .values(status="failed", error_code=code, error=reason, finished_at=now())
+                )
+                db.commit()
+        finally:
+            if run_dir:
+                with SessionLocal() as db:
+                    task = db.get(GenerationTask, task_id)
+                    execution_file = run_dir / "execution.json"
+                    if task.attempts == attempt and task.usage is None and execution_file.is_file():
+                        # A completed response may still fail JSON validation; preserve its reported usage.
+                        execution = json.loads(execution_file.read_text())
+                        if isinstance(execution.get("usage"), dict):
+                            task.usage = execution["usage"]
+                            db.commit()
+                    result = generation.task_data(task)
+                (run_dir / "result.json").write_text(
+                    json.dumps(result, ensure_ascii=False, indent=2, default=str)
+                )
+
+
+def recover_generations():
+    with SessionLocal() as db:
+        # Never replay an interrupted model call automatically: its quota may already be consumed.
+        db.execute(
+            update(GenerationTask)
+            .where(
+                GenerationTask.status == "processing",
+                GenerationTask.started_at < now() - timedelta(seconds=1920),
+            )
+            .values(
+                status="failed",
+                error_code="interrupted",
+                error="生成执行中断，请核对日志后手动重试",
+                finished_at=now(),
+            )
+        )
+        db.commit()
+        pending = db.scalars(select(GenerationTask.id).where(GenerationTask.status == "queued")).all()
+    return sum(dispatch_generation(task_id) for task_id in pending)

@@ -1,0 +1,18 @@
+<view wx:if="{{authRequired}}" class="empty">
+  <view>{{error || '请登录阅读账号'}}</view
+  ><button class="primary empty-action" bindtap="login">登录</button>
+</view>
+<view wx:elif="{{error}}" class="{{hasContent ? 'update-notice' : 'empty'}}">
+  <view class="notice-text"
+    ><view class="error">{{error}}</view
+    ><view wx:if="{{hasContent}}" class="meta"
+      >当前显示上次加载的内容</view
+    ></view
+  >
+  <button class="secondary" bindtap="retry">重试</button>
+</view>
+<view
+  wx:elif="{{loading}}"
+  class="{{hasContent ? 'update-notice loading-notice' : 'empty'}}"
+  >{{hasContent ? '正在更新…' : '正在加载…'}}</view
+>

@@ -1,0 +1,5 @@
+node_modules/
+dist/
+project.private.config.json
+local.config.json
+phone.config.json

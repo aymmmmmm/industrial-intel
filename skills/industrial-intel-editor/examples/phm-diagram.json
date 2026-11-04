@@ -1,0 +1,101 @@
+{
+  "kind": "flow",
+  "placement": "reading",
+  "title": "Z-CHI 怎样表示状态偏离",
+  "caption": "简化原文评分过程，需同转速健康参考。输出表示状态偏离，不能直接定位故障或估计剩余寿命。",
+  "alt": "振动信号先提取 RMS、峭度和 RCF，再对照同转速健康参考归一化，以欧氏范数形成 Z-CHI，表示与健康状态的偏离。故障原因与剩余寿命仍不能由该分数直接确定。",
+  "nodes": [
+    {
+      "id": "n1",
+      "label": "振动信号",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "id": "n2",
+      "label": "RMS、峭度、RCF",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "id": "n3",
+      "label": "同转速健康参考",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "id": "n4",
+      "label": "各特征归一化",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "id": "n5",
+      "label": "欧氏范数合成 Z-CHI",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "id": "n6",
+      "label": "与健康状态的偏离",
+      "evidence_ids": [
+        "e1",
+        "e2",
+        "e3"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "n1",
+      "to": "n2",
+      "label": "提取",
+      "basis": "reported",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "from": "n2",
+      "to": "n4",
+      "label": "输入特征",
+      "basis": "reported",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "from": "n3",
+      "to": "n4",
+      "label": "提供参照",
+      "basis": "reported",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "from": "n4",
+      "to": "n5",
+      "label": "合成",
+      "basis": "reported",
+      "evidence_ids": [
+        "e1"
+      ]
+    },
+    {
+      "from": "n5",
+      "to": "n6",
+      "label": "表示",
+      "basis": "reported",
+      "evidence_ids": [
+        "e1",
+        "e2"
+      ]
+    }
+  ]
+}

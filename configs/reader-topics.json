@@ -1,0 +1,101 @@
+[
+  {
+    "id": "product:litmus-edge",
+    "name": "Litmus Edge",
+    "facet": "product",
+    "terms": [
+      "Litmus Edge"
+    ]
+  },
+  {
+    "id": "product:device-agent",
+    "name": "Device Agent",
+    "facet": "product",
+    "terms": [
+      "Device Agent"
+    ]
+  },
+  {
+    "id": "product:seeq",
+    "name": "Seeq",
+    "facet": "product",
+    "terms": [
+      "Seeq"
+    ]
+  },
+  {
+    "id": "product:intelligence-center",
+    "name": "Intelligence Center X",
+    "facet": "product",
+    "terms": [
+      "Intelligence Center X"
+    ]
+  },
+  {
+    "id": "product:cognite",
+    "name": "Cognite Data Fusion",
+    "facet": "product",
+    "terms": [
+      "Cognite Data Fusion"
+    ]
+  },
+  {
+    "id": "tech:vibration",
+    "name": "振动分析",
+    "facet": "tech",
+    "terms": [
+      "振动",
+      "vibration"
+    ]
+  },
+  {
+    "id": "tech:context",
+    "name": "设备数据上下文",
+    "facet": "tech",
+    "terms": [
+      "资产上下文",
+      "设备上下文",
+      "设备背景",
+      "数据上下文"
+    ]
+  },
+  {
+    "id": "tech:healthy-reference",
+    "name": "健康参考与异常检测",
+    "facet": "tech",
+    "terms": [
+      "健康参考",
+      "异常检测",
+      "anomaly detection"
+    ]
+  },
+  {
+    "id": "tech:planning",
+    "name": "生产规划与仿真",
+    "facet": "tech",
+    "terms": [
+      "生产规划",
+      "排产",
+      "仿真"
+    ]
+  },
+  {
+    "id": "tech:workflow",
+    "name": "工业智能体与工作流",
+    "facet": "tech",
+    "terms": [
+      "智能体",
+      "工作流",
+      "agent"
+    ]
+  },
+  {
+    "id": "tech:forecast",
+    "name": "时序预测",
+    "facet": "tech",
+    "terms": [
+      "时序预测",
+      "time series forecasting"
+    ]
+  }
+]

@@ -1,0 +1,423 @@
+[
+  {
+    "reference_id": "litmus-edge-4-4",
+    "use": "reference_only_not_publishable",
+    "content": {
+      "title": "Litmus Edge 4.4：统一组织设备数据、设备背景与边缘模型",
+      "category": "platform",
+      "publisher": "Litmus",
+      "source_date": "2026-10-20",
+      "basis": "依据：厂商发布与产品技术文档",
+      "summary": {
+        "reading": "统一设备数据结构和边缘模型管理，并支持调用设备操作。",
+        "insight": "有机会减少跨工厂的数据适配，让分析结果衔接生产操作。"
+      },
+      "reading": {
+        "lead": "Litmus Edge 4.4 将带有设备背景的数据、边缘 AI 资源管理和设备操作能力进一步结合，为工业分析应用提供更完整的运行环境。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "Litmus 发布了工业边缘数据平台 Edge 4.4.0 长期支持版本，重点涉及设备数据组织、AI 资源管理和工业系统连接。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "工业分析面对的一个实际问题是：收到温度、电流或振动数值后，还需要知道它属于哪台设备、位于哪条产线，以及应该按照什么业务含义使用。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "Litmus 的数字孪生功能通过“模型与实例”组织这些信息。模型定义一类设备的数据结构，实例对应实际设备，把实时测量值与制造商、工厂、区域等信息组合起来。同类设备可以沿用统一结构，同时保留各自的数据映射，方便下游分析应用使用。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "此次版本发布强调了三项能力：",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "list",
+            "text": "",
+            "items": [
+              "按设备层级发布数据。与 Litmus Unify 的连接利用设备层级和元数据构建消息主题，让不同产线和工厂的数据按照一致的方式组织。",
+              "集中管理边缘 AI 资源。AI Suite 将模型服务连接和 TensorFlow 模型管理集中到同一入口，便于查看和管理边缘节点上的 AI 资源。",
+              "调用设备操作。OPC UA Advanced Client 支持调用设备提供的方法，例如加载配方或启动任务，为分析流程连接后续设备操作提供条件。"
+            ],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "目前公开材料主要说明产品能力，没有提供此次版本缩短部署时间或降低故障率的量化验证。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      },
+      "insight": {
+        "lead": "统一设备数据的含义和结构，有机会减少工业分析应用跨工厂推广时的重复适配，并让分析结果更容易连接生产操作。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "同一套异常分析功能推广到另一家工厂时，往往需要重新确认测点、设备归属和数据结构。统一设备模型可以让更多配置得到复用，把部分重复接入工作转化为按设备实例配置。其直接帮助体现在应用部署和维护环节，预测模型能否复用仍取决于工况与数据分布。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "边缘模型管理与设备方法调用进一步扩展了平台的应用范围：设备监测、质量分析或能耗优化结果，可以连接后续处理流程，减少不同系统之间的人工传递。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "对工业软件行业而言，这种产品组合值得关注的地方，是它能否降低分析功能进入生产环境的集成成本。具体收益仍需要通过项目中的配置工作量、维护成本和运行效果来验证。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      }
+    },
+    "reference_sources": [
+      {
+        "id": "s1",
+        "org": "Litmus",
+        "kind": "厂商发布",
+        "date": "2026 年 10 月 20 日",
+        "title": "Litmus Edge 4.4.0 is Now Available: Richer Context, More Ways to Share, An Easier Path to AI",
+        "url": "https://litmus.io/blog/litmus-edge-4-4-now-available"
+      },
+      {
+        "id": "s2",
+        "org": "Litmus",
+        "kind": "产品技术文档",
+        "date": null,
+        "title": "Digital Twins",
+        "location": "How Digital Twins works、Models 与 Instances 章节",
+        "url": "https://docs.litmus.io/litmusedge/product-features/digital-twins"
+      }
+    ],
+    "reference_positions": [
+      {
+        "section": "reading",
+        "block_index": 0,
+        "source_id": "s1"
+      },
+      {
+        "section": "reading",
+        "block_index": 2,
+        "source_id": "s2"
+      },
+      {
+        "section": "reading",
+        "block_index": 4,
+        "source_id": "s1"
+      }
+    ]
+  },
+  {
+    "reference_id": "low-cost-bearing",
+    "use": "reference_only_not_publishable",
+    "content": {
+      "title": "低成本轴承监测：用同转速下的健康状态识别异常",
+      "category": "phm",
+      "publisher": "《电子学》（Electronics）",
+      "source_date": "2026-10-23",
+      "basis": "依据：期刊论文全文",
+      "summary": {
+        "reading": "仅用健康数据建立参考，低成本试验识别部分轴承缺陷，仍存在漏检。",
+        "insight": "适合探索普通设备异常筛查，现场诊断与寿命预测能力仍待验证。"
+      },
+      "reading": {
+        "lead": "这项研究利用同转速下的健康振动数据建立异常指标，在低成本试验台上识别了部分轴承缺陷，但尚未证明可靠的现场诊断或寿命预测能力。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "论文《面向低速输送系统轴承故障检测的低成本转速匹配健康指标》关注一个具体问题：传感器带宽有限、缺少已标注故障样本时，如何判断输送机轴承的状态是否偏离正常？",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "作者提出 Z-CHI 综合健康指标，将振动均方根、峭度和稳健峰值因子与相同转速下的健康参考比较，再组合成异常程度分数。参考值和检测阈值仅由健康数据确定，特征向上或向下偏离均可增加分数。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "实验采用约 40 美元的传感硬件、400 Hz 采样，以及人工制造外圈缺陷的轴承。论文报告的结果如下：",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "table",
+            "text": "",
+            "items": [],
+            "headers": [
+              "验证项目",
+              "结果"
+            ],
+            "rows": [
+              [
+                "较轻缺陷，157 与 211 转/分钟",
+                "六次测试均超过检测阈值"
+              ],
+              [
+                "健康数据的嵌套留一评估",
+                "十二次留出测试均未超过阈值"
+              ],
+              [
+                "较重缺陷，157 转/分钟",
+                "三次中仅一次超过阈值"
+              ],
+              [
+                "较重缺陷，211 转/分钟",
+                "两次保留测试均超过阈值"
+              ],
+              [
+                "单一特征对照",
+                "双侧峭度指标也取得了相近表现"
+              ]
+            ],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "结果来自少量试件的重复测试，不能直接换算为工业现场的检测率或误报率。尤其是较重缺陷在较低转速下仍有漏检，表明异常分数与损伤程度之间并不存在已验证的稳定对应关系。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      },
+      "insight": {
+        "lead": "这项研究为扩大普通设备的低成本监测覆盖提供了参考，较明确的应用方向是异常筛查。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "对于数量多、单机价值有限的输送设备，硬件投入和故障样本积累都会限制监测覆盖。利用健康数据建立参考，可以降低对已标注故障样本的依赖，使部分设备先具备初步筛查能力，再对异常设备进行进一步检查。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "方法上值得借鉴的是“按运行条件建立参考”和“保留特征双向变化”。转速会影响振动特征，而故障也不一定表现为所有指标持续升高。把运行条件与特征变化方式纳入指标设计，有助于避免过度依赖单一上限阈值。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "但健康指标只能说明状态偏离了参考，偏离原因还可能包括负载、润滑或其他变化。故障归因、损伤跟踪和剩余寿命预测，需要独立设备和长期退化数据支持。这篇论文提供了进一步研究的起点，尚不足以支持完整的工业 PHM 能力声明。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      }
+    },
+    "reference_sources": [
+      {
+        "id": "p1",
+        "org": "格拉斯哥大学论文库",
+        "kind": "论文摘要与出版信息",
+        "date": "2026 年 10 月 23 日（论文发表）",
+        "title": "Low-Cost Speed-Matched Health Indicator for Bearing Fault Detection in Low-Speed Conveyor Systems",
+        "doi": "10.3390/electronics15214916",
+        "location": "Abstract 与 Published Online 出版记录",
+        "url": "https://eprints.gla.ac.uk/397032/"
+      },
+      {
+        "id": "p2",
+        "org": "格拉斯哥大学论文库",
+        "kind": "论文全文（PDF）",
+        "date": "2026 年 10 月 23 日（论文发表）",
+        "title": "Low-Cost Speed-Matched Health Indicator for Bearing Fault Detection in Low-Speed Conveyor Systems",
+        "doi": "10.3390/electronics15214916",
+        "location": "第 20 页表 6；第 21–22 页第 5 节结论",
+        "url": "https://eprints.gla.ac.uk/397032/1/397032.pdf"
+      }
+    ],
+    "reference_positions": [
+      {
+        "section": "reading",
+        "block_index": 1,
+        "source_id": "p1"
+      },
+      {
+        "section": "reading",
+        "block_index": 4,
+        "source_id": "p2"
+      }
+    ]
+  },
+  {
+    "reference_id": "siemens-nvidia-planning",
+    "use": "reference_only_not_publishable",
+    "content": {
+      "title": "西门子与 NVIDIA：生产规划智能体在数字孪生中验证方案",
+      "category": "agent",
+      "publisher": "西门子、NVIDIA",
+      "source_date": "2026-10-19",
+      "basis": "依据：厂商发布与合作方说明",
+      "summary": {
+        "reading": "结合物料、产能和交期生成排产方案，经仿真验证后交由人员批准。",
+        "insight": "连接规划与仿真工具，有机会缩短插单、缺料后的重新规划过程。"
+      },
+      "reading": {
+        "lead": "西门子与 NVIDIA 在实际工厂中测试生产规划智能体，将方案生成、仿真验证和人工批准后的业务执行连接起来。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "双方公布了德国埃尔朗根电子工厂的工业 AI 应用进展。收到新订单后，生产规划智能体可以生成多个生产方案，展示不同安排对生产指标的影响，并在执行前通过工厂数字孪生进行验证。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "这类任务需要同时考虑物料、产能、交期和换线安排。优先处理一个订单，可能影响其他订单的交付，也可能增加产品切换的时间与成本。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "根据 NVIDIA 的说明，Siemens Intelligence Center X 智能体调用工厂数据和规划工具，综合评估这些条件。团队可以在真实产线继续运行时，通过数字孪生测试拟议调整。人员审核并批准方案后，智能体才通过连接的规划系统实施允许的变更。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "这个案例的亮点集中在三个相互衔接的环节：",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "list",
+            "text": "",
+            "items": [
+              "形成可选方案。将订单变化与生产约束结合，生成不同安排。",
+              "展示方案后果。通过生产指标和仿真结果，让人员了解每种安排的影响。",
+              "连接实际执行。将获批方案送入规划系统，保留人员审核环节。"
+            ],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "西门子称，这类生产规划可能带来最高 20% 的成本节约。不过，公开稿没有提供完整测算口径、样本或长期对照结果，该数字应视为厂商披露的潜在收益。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      },
+      "insight": {
+        "lead": "连接规划工具与仿真环境，有机会缩短生产变化后的重新规划过程，让更多可行方案得到评估并进入实际业务流程。",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "text": "插单、缺料或交期变化发生后，企业需要快速判断：哪些安排仍然可行，会影响哪些订单，以及各自需要付出什么代价。智能体协调工厂数据、规划工具和仿真环境，有机会减少跨系统收集信息、反复计算和核对的工作。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "对工业软件行业而言，这个案例展示了专业能力的组合价值。排程工具处理生产约束，数字孪生帮助检查方案后果，智能体组织工具调用和结果，人员负责审核取舍。这些能力共同完成一项具体的生产管理任务。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          },
+          {
+            "type": "paragraph",
+            "text": "这种方式对订单变化频繁、资源约束复杂的制造场景具有参考意义。实际效果仍取决于数据准确性、规划工具可靠性，以及仿真环境对真实生产的反映程度。当前案例说明了真实工厂中的开发与测试进展，跨工厂推广的成本和收益仍需进一步验证。",
+            "items": [],
+            "headers": [],
+            "rows": [],
+            "evidence_ids": []
+          }
+        ]
+      }
+    },
+    "reference_sources": [
+      {
+        "id": "x1",
+        "org": "西门子",
+        "kind": "厂商新闻发布",
+        "date": "2026 年 10 月 19 日",
+        "title": "Siemens partners with NVIDIA to advance AI-driven, autonomous factories",
+        "url": "https://press.siemens.com/global/en/pressrelease/siemens-partners-nvidia-advance-ai-driven-autonomous-factories"
+      },
+      {
+        "id": "x2",
+        "org": "NVIDIA",
+        "kind": "合作方说明（活动汇总页）",
+        "date": "2026 年 10 月 12 日至 24 日（页面标注）",
+        "title": "NVIDIA GTC Berlin: What's Next in AI",
+        "location": "2026 年 10 月 19 日条目：Siemens and NVIDIA Put Industrial AI to Work in Erlangen",
+        "url": "https://blogs.nvidia.com/gtc-berlin-2026-news/"
+      }
+    ],
+    "reference_positions": [
+      {
+        "section": "reading",
+        "block_index": 0,
+        "source_id": "x1"
+      },
+      {
+        "section": "reading",
+        "block_index": 2,
+        "source_id": "x2"
+      },
+      {
+        "section": "reading",
+        "block_index": 5,
+        "source_id": "x1"
+      }
+    ]
+  }
+]

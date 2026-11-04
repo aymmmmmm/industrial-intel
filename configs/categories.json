@@ -1,0 +1,26 @@
+[
+  {
+    "key": "analytics",
+    "name": "工业分析软件"
+  },
+  {
+    "key": "platform",
+    "name": "工业数据平台"
+  },
+  {
+    "key": "timeseries",
+    "name": "时序数据分析"
+  },
+  {
+    "key": "phm",
+    "name": "振动分析与 PHM"
+  },
+  {
+    "key": "agent",
+    "name": "工业智能体与工作流"
+  },
+  {
+    "key": "application",
+    "name": "相关生产应用"
+  }
+]

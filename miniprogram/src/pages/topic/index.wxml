@@ -1,0 +1,25 @@
+<page-state
+  loading="{{loading}}"
+  has-content="{{hasContent}}"
+  error="{{error}}"
+  auth-required="{{authRequired}}"
+  bindretry="retry"
+/><block wx:if="{{topic && !authRequired && hasContent}}"
+  ><view class="head"
+    ><view class="h1">{{topic.name}}</view
+    ><view class="row"
+      ><text class="meta">{{total}} 篇文章</text
+      ><button class="follow" disabled="{{following}}" bindtap="follow">
+        {{following ? '保存中…' : topic.followed ? '已关注' : '＋ 关注'}}
+      </button></view
+    ></view
+  ><view class="stack"
+    ><article-card wx:for="{{items}}" wx:key="id" article="{{item}}" /><view
+      wx:if="{{!items.length}}"
+      class="empty"
+      >暂无相关文章</view
+    ><button wx:if="{{items.length < total}}" class="end" bindtap="loadMore">
+      {{pageLoading ? '正在加载…' : '加载更多'}}
+    </button></view
+  ></block
+>

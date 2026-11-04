@@ -1,0 +1,5 @@
+{
+  "daily": {"id": "", "fields": {"thing1": "title", "time2": "time"}},
+  "weekly": {"id": "", "fields": {"thing1": "title", "time2": "time"}},
+  "major": {"id": "", "fields": {"thing1": "title", "time2": "time"}}
+}

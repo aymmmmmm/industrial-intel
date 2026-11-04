@@ -1,0 +1,1247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>工业情报小程序原型</title>
+<style>
+  :root {
+    --page-bg: #e9ebef;
+    --screen-bg: #f4f5f7;
+    --card-bg: #ffffff;
+    --text: #1d2129;
+    --text-2: #4e5969;
+    --text-3: #86909c;
+    --line: #e5e6eb;
+    --accent: #1f5fd6;
+    --accent-soft: #eaf1fd;
+    --insight: #0f7b6c;
+    --insight-soft: #e7f5f2;
+    --cat-platform: #1f5fd6;
+    --cat-phm: #c25e10;
+    --cat-agent: #6b45c8;
+    --cat-other: #5b6472;
+    --major: #c4302b;
+    --major-soft: #fdecea;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 8px 30px rgba(0, 0, 0, .08);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page-bg);
+    color: var(--text);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+  /* ---------- 页面外框：左侧手机，右侧原型说明 ---------- */
+  .stage {
+    min-height: 100vh;
+    display: flex;
+    gap: 40px;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 32px 16px;
+  }
+  .phone {
+    position: relative;
+    width: 390px;
+    height: 820px;
+    flex: none;
+    background: var(--screen-bg);
+    border-radius: 36px;
+    border: 10px solid #1d1f24;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .notes {
+    width: 380px;
+    flex: none;
+    font-size: 14px;
+    line-height: 1.7;
+    color: var(--text-2);
+  }
+  .notes h2 { font-size: 17px; color: var(--text); margin: 0 0 4px; }
+  .notes h3 { font-size: 14px; color: var(--text); margin: 22px 0 6px; }
+  .notes ul, .notes ol { margin: 0; padding-left: 20px; }
+  .notes li { margin: 4px 0; }
+  .notes .sub { color: var(--text-3); font-size: 13px; margin: 0; }
+  .demo-major { display: flex; flex-direction: column; gap: 4px; }
+  .demo-major label { cursor: pointer; }
+  .demo-btn {
+    margin-top: 10px; padding: 5px 12px; border-radius: 6px; font-size: 13px;
+    background: var(--card-bg); border: 1px solid var(--line); color: var(--text-2);
+  }
+
+  @media (max-width: 860px) {
+    .stage { flex-direction: column; align-items: center; padding: 0 0 32px; gap: 24px; }
+    .phone { width: 100%; max-width: 430px; height: 100vh; height: 100dvh; border: 0; border-radius: 0; box-shadow: none; }
+    .notes { width: 100%; max-width: 430px; padding: 0 16px; }
+  }
+
+  /* ---------- 小程序系统区域 ---------- */
+  .statusbar {
+    height: 30px; flex: none;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 22px; font-size: 13px; font-weight: 600;
+    background: var(--card-bg);
+  }
+  .navbar {
+    height: 44px; flex: none; position: relative;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--card-bg);
+    font-size: 16px; font-weight: 600;
+    border-bottom: 1px solid transparent;
+  }
+  .navbar.bordered { border-bottom-color: var(--line); }
+  .navbar .back {
+    position: absolute; left: 6px; top: 0; height: 44px; width: 44px;
+    display: none; align-items: center; justify-content: center; font-size: 26px; font-weight: 300;
+  }
+  .navbar.with-back .back { display: flex; }
+  /* 微信小程序右上角胶囊按钮占位，提醒布局避让 */
+  .capsule {
+    position: absolute; right: 10px; top: 7px;
+    width: 87px; height: 30px; border-radius: 15px;
+    border: 1px solid #dcdfe4; background: rgba(255, 255, 255, .7);
+    display: flex; align-items: center; justify-content: space-around;
+    font-size: 15px; color: #333; letter-spacing: 1px;
+  }
+  .capsule i { width: 1px; height: 16px; background: #dcdfe4; }
+
+  .screen-body { flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
+  .view { display: none; }
+  .view.active { display: block; }
+
+  /* ---------- 底部标签栏 ---------- */
+  .tabbar {
+    flex: none; height: 56px; display: flex;
+    border-top: 1px solid var(--line); background: var(--card-bg);
+  }
+  .tabbar.hidden { display: none; }
+  .tab {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; font-size: 11px; color: var(--text-3);
+  }
+  .tab svg { width: 22px; height: 22px; }
+  .tab.active { color: var(--accent); }
+  .tab[disabled] { opacity: .45; cursor: default; }
+
+  /* ---------- 首页 ---------- */
+  .home-head { background: var(--card-bg); padding: 4px 16px 0; }
+  .home-date { font-size: 24px; font-weight: 700; margin: 0; }
+  .home-sub { font-size: 13px; color: var(--text-3); margin: 4px 0 12px; }
+  .segment { display: flex; gap: 24px; border-bottom: 1px solid var(--line); }
+  .segment button {
+    position: relative; padding: 10px 0 11px; font-size: 15px; color: var(--text-2);
+  }
+  .segment button.active { color: var(--text); font-weight: 600; }
+  .segment button.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: var(--accent); border-radius: 1px;
+  }
+  .segment .count { font-size: 12px; color: var(--text-3); margin-left: 3px; font-weight: 400; }
+
+  .chips {
+    display: flex; gap: 8px; overflow-x: auto; padding: 12px 16px;
+    scrollbar-width: none;
+  }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: none; padding: 5px 12px; border-radius: 14px; font-size: 13px;
+    background: var(--card-bg); color: var(--text-2); border: 1px solid var(--line);
+  }
+  .chip.active { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 600; }
+  .chip .n { color: var(--text-3); margin-left: 3px; font-weight: 400; }
+  .chip.active .n { color: var(--accent); }
+
+  .list { padding: 0 12px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .card {
+    display: block; width: 100%; text-align: left;
+    background: var(--card-bg); border-radius: 12px; padding: 14px 14px 12px;
+  }
+  .card:active { background: #fafbfc; }
+  .meta { display: grid; gap: 5px; font-size: 12px; line-height: 1.5; color: var(--text-3); }
+  .meta-top, .meta-origin { display: flex; align-items: center; gap: 8px; }
+  .meta-top .cat { min-width: 0; }
+  .meta-origin { flex-wrap: wrap; gap: 2px 6px; }
+  .meta-origin time { white-space: nowrap; }
+  .meta .sep { color: #c9cdd4; }
+  .cat { font-weight: 600; }
+  .cat::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor; margin-right: 5px; vertical-align: 1px;
+  }
+  /* 重大消息标记，放在类别前面 */
+  .major {
+    flex: none; font-size: 11px; font-weight: 600; line-height: 18px;
+    padding: 0 6px; border-radius: 4px; color: var(--major); background: var(--major-soft);
+  }
+  /* 阅读状态与类别同行，保持标题的可读性。 */
+  .read-state { margin-left: auto; flex: none; font-size: 12px; }
+  .read-state.unread { color: var(--accent); font-weight: 600; }
+  .read-state.unread::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); margin-right: 4px; vertical-align: 1px;
+  }
+  .read-state.read { color: var(--text-3); }
+  .card h3 { font-size: 16px; line-height: 1.45; margin: 8px 0 10px; font-weight: 650; }
+  .brief { display: grid; grid-template-columns: 34px 1fr; gap: 4px 6px; font-size: 14px; line-height: 1.6; color: var(--text-2); }
+  .brief + .brief { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .brief b { font-size: 12px; font-weight: 600; padding-top: 2px; }
+  .brief.read b { color: var(--accent); }
+  .brief.ins b { color: var(--insight); }
+
+  .latest-item {
+    display: block; width: 100%; text-align: left; background: var(--card-bg);
+    padding: 12px 14px; border-radius: 12px;
+  }
+  .latest-item h3 { font-size: 15px; line-height: 1.45; margin: 6px 0 4px; font-weight: 600; }
+  .latest-item p {
+    margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-2);
+  }
+  .empty { text-align: center; color: var(--text-3); font-size: 14px; padding: 48px 0; }
+  .list-end { text-align: center; color: var(--text-3); font-size: 12px; padding: 4px 0 8px; }
+
+  /* ---------- 文章详情 ---------- */
+  .article { background: var(--card-bg); padding: 16px 18px 24px; }
+  .article h1 { font-size: 21px; line-height: 1.45; margin: 10px 0 10px; font-weight: 700; }
+  .basis {
+    display: inline-block; font-size: 12px; color: var(--text-2);
+    background: #f2f3f5; border-radius: 4px; padding: 2px 8px;
+  }
+  .section { margin-top: 26px; }
+  .section-title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 17px; font-weight: 700; margin: 0 0 12px;
+  }
+  .section-title::before { content: ""; width: 4px; height: 17px; border-radius: 2px; background: var(--accent); }
+  .section.ins .section-title::before { background: var(--insight); }
+  .lead {
+    margin: 0 0 14px; padding: 12px 14px; border-radius: 8px;
+    background: var(--accent-soft); font-size: 16px; line-height: 1.7; font-weight: 600;
+  }
+  .section.ins .lead { background: var(--insight-soft); }
+  .article p.body { margin: 0 0 14px; font-size: 16px; line-height: 1.85; color: #272e3b; text-align: left; }
+  .article ul.body { margin: 0 0 14px; padding-left: 0; list-style: none; }
+  .article ul.body li {
+    position: relative; padding-left: 16px; margin: 0 0 10px; font-size: 16px; line-height: 1.85; color: #272e3b;
+  }
+  .article ul.body li::before {
+    content: ""; position: absolute; left: 2px; top: 12px; width: 5px; height: 5px; border-radius: 50%; background: var(--text-3);
+  }
+  .article ul.body li strong { color: var(--text); }
+  /* 正文中的原文引用，点击打开来源详情 */
+  .cite {
+    display: inline; font-size: 13px; color: var(--accent); white-space: nowrap;
+    background: var(--accent-soft); border-radius: 4px; padding: 1px 5px; margin: 0 2px; vertical-align: 1px;
+  }
+  .cite::after { content: " ↗"; font-size: 11px; }
+
+  .table-wrap { margin: 0 -18px 8px; padding: 0 18px; overflow-x: auto; }
+  table { border-collapse: collapse; min-width: 420px; width: 100%; font-size: 14px; line-height: 1.6; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f7f8fa; font-weight: 600; white-space: nowrap; }
+  td:first-child { white-space: nowrap; color: var(--text-2); }
+  table.table-two-col { min-width: 0; table-layout: fixed; }
+  .table-two-col th, .table-two-col td { white-space: normal; overflow-wrap: anywhere; }
+  .table-two-col th:first-child, .table-two-col td:first-child { width: 46%; white-space: normal; }
+
+  .sources { background: var(--card-bg); margin-top: 10px; padding: 16px 18px 20px; }
+  .sources h2 { font-size: 16px; margin: 0 0 10px; }
+  .source-row {
+    display: grid; grid-template-columns: 22px 1fr 14px; gap: 8px; align-items: start;
+    width: 100%; text-align: left; padding: 10px 0; border-top: 1px solid var(--line);
+  }
+  .source-row:first-of-type { border-top: 0; }
+  .source-row .idx { font-size: 12px; color: var(--text-3); padding-top: 2px; }
+  .source-row .name { font-size: 14px; line-height: 1.5; }
+  .source-row .sm { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .source-row .arrow { color: #c9cdd4; padding-top: 2px; }
+  .article-end { height: 20px; }
+
+  .actionbar {
+    flex: none; height: 54px; display: none; align-items: center; gap: 8px;
+    padding: 0 12px; background: var(--card-bg); border-top: 1px solid var(--line);
+  }
+  .actionbar.show { display: flex; }
+  .actionbar button {
+    flex: 1; height: 38px; border-radius: 19px; font-size: 14px; background: #f2f3f5; color: var(--text-2);
+  }
+  .actionbar button.on { color: #c27c00; background: #fff4de; }
+
+  /* ---------- 来源详情浮层 ---------- */
+  .mask {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, .4);
+    opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 10;
+  }
+  .mask.show { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 11;
+    background: var(--card-bg); border-radius: 16px 16px 0 0; padding: 8px 18px 20px;
+    transform: translateY(100%); transition: transform .25s ease;
+    max-height: 78%; overflow-y: auto;
+  }
+  .sheet.show { transform: translateY(0); }
+  .sheet .grip { width: 36px; height: 4px; border-radius: 2px; background: #dcdfe4; margin: 0 auto 12px; }
+  .sheet h3 { font-size: 16px; margin: 0 0 12px; }
+  .kv { display: grid; grid-template-columns: 70px 1fr; gap: 10px 10px; font-size: 14px; line-height: 1.55; }
+  .kv dt { color: var(--text-3); }
+  .kv dd { margin: 0; word-break: break-word; }
+  .kv .missing { color: var(--text-3); }
+  .kv .url { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--text-2); }
+  .sheet .btns { display: flex; gap: 10px; margin-top: 18px; }
+  .sheet .btns button { flex: 1; height: 42px; border-radius: 21px; font-size: 15px; }
+  .btn-primary { background: var(--accent); color: #fff !important; }
+  .btn-plain { background: #f2f3f5; }
+
+  .toast {
+    position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%);
+    background: rgba(0, 0, 0, .78); color: #fff; font-size: 14px; line-height: 1.5;
+    padding: 10px 16px; border-radius: 8px; max-width: 76%; text-align: center;
+    opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20;
+  }
+  .toast.show { opacity: 1; }
+
+  /* ---------- 专题、周报与成员页面 ---------- */
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .page-head { padding: 12px 16px 16px; background: var(--card-bg); }
+  .page-head h1 { font-size: 24px; line-height: 1.4; margin: 0 0 6px; }
+  .page-head p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--text-3); }
+  .search-box { display: flex; gap: 8px; margin: 16px 0 0; align-items: center; padding: 0 12px; background: var(--screen-bg); border-radius: 10px; }
+  .search-box svg { width: 18px; height: 18px; flex: none; color: var(--text-3); }
+  .search-box input { min-width: 0; width: 100%; height: 42px; background: transparent; border: 0; font: inherit; font-size: 14px; color: var(--text); }
+  .search-box input::placeholder { color: var(--text-3); }
+  .search-box button { flex: none; color: var(--accent); font-size: 13px; }
+  .facet-tabs { display: flex; gap: 0; background: var(--card-bg); padding: 0 12px; border-bottom: 1px solid var(--line); }
+  .facet-tabs button { flex: 1; font-size: 14px; padding: 12px 0; border-bottom: 2px solid transparent; color: var(--text-2); }
+  .facet-tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  .page-stack { padding: 14px 12px 24px; display: flex; flex-direction: column; gap: 10px; }
+  .panel { background: var(--card-bg); border-radius: 12px; padding: 16px; }
+  .topic-card { background: var(--card-bg); border-radius: 12px; padding: 16px; }
+  .topic-top { display: flex; align-items: flex-start; gap: 12px; }
+  .topic-open { text-align: left; flex: 1; min-width: 0; }
+  .topic-open h2 { font-size: 16px; line-height: 1.5; margin: 0 0 4px; }
+  .topic-open .topic-count { color: var(--text-3); font-size: 12px; }
+  .topic-open p { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+  .follow-btn { flex: none; font-size: 12px; color: var(--accent); background: var(--accent-soft); border-radius: 15px; padding: 6px 12px; white-space: nowrap; }
+  .follow-btn[aria-pressed="true"] { color: var(--text-2); background: var(--screen-bg); }
+  .section-label { margin: 4px 4px 0; font-size: 13px; color: var(--text-3); font-weight: 400; }
+  .empty-state { padding: 44px 24px; text-align: center; background: var(--card-bg); border-radius: 12px; }
+  .empty-state h2 { font-size: 16px; margin: 0 0 8px; }
+  .empty-state p { color: var(--text-3); font-size: 13px; line-height: 1.7; margin: 0; }
+  .text-action { display: inline-block; color: var(--accent); font-size: 14px; margin-top: 16px; }
+  .topic-detail-head { padding: 20px 18px; background: var(--card-bg); }
+  .topic-detail-head h1 { font-size: 23px; line-height: 1.45; margin: 10px 0; }
+  .topic-detail-head p { font-size: 14px; line-height: 1.75; color: var(--text-2); margin: 0 0 14px; }
+  .eyebrow { font-size: 12px; color: var(--accent); }
+  .detail-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-3); font-size: 13px; }
+  .report-card { width: 100%; text-align: left; background: var(--card-bg); border-radius: 12px; padding: 18px 16px; }
+  .report-card h2 { font-size: 20px; line-height: 1.5; margin: 10px 0; }
+  .report-card p { font-size: 14px; line-height: 1.75; margin: 0 0 16px; color: var(--text-2); }
+  .report-foot { border-top: 1px solid var(--line); padding-top: 12px; color: var(--text-3); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; }
+  .week-overview { padding: 20px 18px; background: var(--card-bg); }
+  .week-overview h1 { font-size: 24px; line-height: 1.5; margin: 10px 0; }
+  .week-overview p { font-size: 15px; line-height: 1.85; color: var(--text-2); margin: 12px 0 0; }
+  .week-theme { margin-top: 10px; padding: 20px 18px; background: var(--card-bg); }
+  .week-theme h2 { margin: 8px 0 10px; font-size: 20px; line-height: 1.5; }
+  .week-theme .section { margin-top: 20px; }
+  .theme-scope { font-size: 12px; color: var(--text-3); }
+  .week-theme .lead { font-size: 15px; }
+  .week-theme p.body { font-size: 15px; line-height: 1.85; margin: 0 0 14px; }
+  .related-article { display: block; width: 100%; text-align: left; border-top: 1px solid var(--line); padding: 14px 0 0; margin-top: 18px; }
+  .related-article span { font-size: 12px; color: var(--text-3); }
+  .related-article strong { display: block; font-size: 14px; font-weight: 500; line-height: 1.7; margin-top: 5px; color: var(--accent); }
+  .profile { display: flex; gap: 14px; align-items: center; }
+  .avatar { width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px; background: var(--accent-soft); color: var(--accent); }
+  .avatar svg { width: 26px; height: 26px; }
+  .profile h1 { font-size: 20px; margin: 0 0 5px; }
+  .profile p { font-size: 12px; color: var(--text-3); margin: 0; }
+  .profile-stats { display: flex; margin-top: 22px; }
+  .profile-stats button { flex: 1; border-right: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
+  .profile-stats button:last-child { border-right: 0; }
+  .profile-stats strong { display: block; color: var(--text); font-size: 23px; font-weight: 650; margin-bottom: 5px; }
+  .menu-panel { padding: 0 16px; }
+  .menu-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 18px 0; text-align: left; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .menu-row:last-child { border-bottom: 0; }
+  .menu-row .value { margin-left: auto; color: var(--text-3); font-size: 12px; }
+  .chevron { color: var(--text-3); font-size: 20px; }
+  .setting-row { display: flex; align-items: center; gap: 14px; padding: 17px 0; border-bottom: 1px solid var(--line); }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-copy { flex: 1; }
+  .setting-copy strong { display: block; font-size: 15px; font-weight: 500; }
+  .setting-copy p { font-size: 13px; color: var(--text-3); margin: 5px 0 0; line-height: 1.6; }
+  .toggle { width: 44px; height: 26px; border-radius: 13px; background: #c9cdd4; padding: 3px; flex: none; transition: background .15s; }
+  .toggle::after { content: ""; display: block; background: white; width: 20px; height: 20px; border-radius: 50%; transition: transform .15s; }
+  .toggle[aria-checked="true"] { background: var(--accent); }
+  .toggle[aria-checked="true"]::after { transform: translateX(18px); }
+  .notice { font-size: 13px; line-height: 1.8; color: var(--text-2); }
+  .notice strong { font-size: 14px; font-weight: 600; }
+  .notice p { margin: 6px 0 0; }
+  .account-kv { display: grid; grid-template-columns: 84px 1fr; gap: 18px 12px; font-size: 14px; line-height: 1.6; margin: 0; }
+  .account-kv dt { color: var(--text-3); }
+  .account-kv dd { margin: 0; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="phone" id="phone">
+    <div class="statusbar"><span>08:30</span><span>●●● ▮</span></div>
+    <div class="navbar" id="navbar">
+      <button class="back" id="backBtn" aria-label="返回">‹</button>
+      <span id="navTitle">工业情报</span>
+      <div class="capsule" aria-hidden="true">···<i></i>◎</div>
+    </div>
+
+    <div class="screen-body" id="screenBody">
+      <!-- 首页 -->
+      <section class="view active" id="homeView">
+        <div class="home-head">
+          <p class="home-date">11月3日 周二</p>
+          <p class="home-sub" id="homeSub"></p>
+          <div class="segment" id="segment">
+            <button data-mode="digest" class="active">每日摘要</button>
+            <button data-mode="latest">最新<span class="count" id="latestCount"></span></button>
+          </div>
+        </div>
+        <div class="chips" id="chips"></div>
+        <div class="list" id="homeList"></div>
+      </section>
+
+      <section class="view" id="topicsView"></section>
+      <section class="view" id="topicView"></section>
+      <section class="view" id="weeklyView"></section>
+      <section class="view" id="reportView"></section>
+      <section class="view" id="meView"></section>
+      <section class="view" id="personalView"></section>
+
+      <!-- 文章详情 -->
+      <section class="view" id="detailView">
+        <article class="article" id="article"></article>
+        <div class="sources" id="sources"></div>
+        <div class="article-end"></div>
+      </section>
+    </div>
+
+    <nav class="tabbar" id="tabbar">
+      <button class="tab active" data-nav="/" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10.5 12 4l8 6.5V20H4z"/><path d="M9.5 20v-5h5v5"/></svg>今日</button>
+      <button class="tab" data-nav="/topics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>专题</button>
+      <button class="tab" data-nav="/weekly"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 9.5h16M8.5 3v4M15.5 3v4"/></svg>周报</button>
+      <button class="tab" data-nav="/me"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/></svg>我的</button>
+    </nav>
+
+    <div class="actionbar" id="actionbar">
+      <button id="favBtn">☆ 收藏</button>
+      <button id="shareBtn">分享给成员</button>
+      <button id="toSourcesBtn">来源</button>
+    </div>
+
+    <div class="mask" id="mask"></div>
+    <div class="sheet" id="sheet" role="dialog" aria-label="来源详情"></div>
+    <div class="toast" id="toast"></div>
+  </div>
+
+  <aside class="notes">
+    <h2>原型说明</h2>
+    <p class="sub">完整阅读原型：今日、专题、周报、我的及相关详情。不连接后端，演示数据保存在页面内。</p>
+
+    <h3>演示数据</h3>
+    <ul>
+      <li>三篇文章使用已定稿的样稿全文，正文、实验条件和引用位置未改写。</li>
+      <li>三篇样稿的发布日期为 10 月 19 日至 23 日，原型把它们放进 11 月 3 日同一期摘要，用来展示排版。真实日报只收录上次截止点之后进入系统的内容，并保留原始发布日期。</li>
+      <li>样稿只有 3 篇，专题按这些文章的实际产品、机构和技术内容归类；没有文章的领域展示空状态。</li>
+      <li>周报以三篇样稿组成 2026 年 10 月 19–25 日的演示期次，按原始发布日期归期，不代表系统已采集或发布过该期周报。每个主题只有一项进展，不据此断言行业趋势。</li>
+      <li>“我的”使用演示成员身份。关注、收藏、阅读记录与通知偏好仅保存在本页内存，刷新后重置。通知开关只演示偏好选择，不申请微信授权或发送消息。</li>
+    </ul>
+
+    <h3>可点击的位置</h3>
+    <ul>
+      <li>首页“每日摘要／最新”切换、类别筛选、点击卡片进入详情。</li>
+      <li>详情正文中的蓝色引用、文末来源列表：打开来源详情，可复制链接。</li>
+      <li>详情底部：收藏、分享提示、跳到来源；左上角返回进入文章前的页面并恢复滚动位置。浏览器前进与后退同样可用。</li>
+      <li>专题：切换领域、产品、机构和技术主题，搜索文章，关注专题并进入专题详情。</li>
+      <li>周报：查看期次、阅读三个主题的解读与洞察，进入关联文章核对原文来源。</li>
+      <li>我的：管理关注、查看收藏与阅读记录、调整通知偏好、查看账号状态。</li>
+    </ul>
+
+    <h3>演示开关</h3>
+    <p class="sub">真实产品中，重大消息由后端判断规则生成，阅读状态由后端按成员保存。原型只保存在页面内，刷新后恢复初始值。</p>
+    <p style="margin:8px 0 4px">标为重大消息（默认勾选西门子与 NVIDIA，仅为展示样式，不代表已判定）：</p>
+    <div id="demoMajor" class="demo-major"></div>
+    <button id="demoResetRead" class="demo-btn">全部恢复为未读</button>
+
+    <h3>设计假设</h3>
+    <ol>
+      <li>类别使用方案第 2 节的六个主要类别。Litmus 样稿原标注“工业产品”，原型按内容归入“工业数据平台”。</li>
+      <li>重大消息不单独设区域，在摘要条目的发布信息行最前面加红色“重大”标记，“最新”列表和文章详情也显示同一标记。摘要顺序不因标记改变。</li>
+      <li>类别与阅读状态显示在第一行，来源与日期显示在第二行。未读为蓝点加“未读”，已读为灰色“已读”，标题保持正常颜色和字重。打开文章详情即记为已读。顶部统计随“每日摘要／最新”切换。</li>
+      <li>摘要卡片使用独立编写的短版解读与洞察，完整显示；“最新”列表使用短版解读，保留关键限制。详情保留样稿的完整导语和正文。</li>
+      <li>详情在发布信息下方显示“依据”标签（厂商发布、论文全文等），对应方案中必须保留的证据性质。</li>
+      <li>外部原文只提供“复制链接”。小程序内直接打开需要业务域名配置，各厂商和出版社域名尚未确认，因此不提供打开按钮。</li>
+      <li>通知偏好与渠道授权分开呈现。渠道状态显示“未接入”，不提供授权或发送成功的模拟结果。</li>
+      <li>分享只提示接收者需要是团队成员，不绕过成员校验。</li>
+    </ol>
+
+    <h3>来源资料与分类规则</h3>
+    <p class="sub">来源详情区分原文位置与本文引用位置；类别及重大消息规则在后端接入时确定。</p>
+    <ol>
+      <li>产品发布的类别规则：Litmus 样稿原标注“工业产品”，原型暂归入“工业数据平台”。</li>
+      <li>论文元数据取自格拉斯哥大学出版记录，包括英文原名、2026 年 10 月 23 日发表日期和 DOI；全文引用定位到第 20 页表 6 及第 21–22 页结论。</li>
+      <li>持续更新的汇总页应保留条目日期与标题；NVIDIA 来源已记录 10 月 19 日的工厂应用条目。</li>
+      <li>三篇样稿中哪些应判为重大消息，按方案 8.3 的判断规则确定。</li>
+    </ol>
+  </aside>
+</div>
+
+<script>
+/*
+ * 原型数据：三篇已定稿样稿。
+ * 正文段落由文本片段和引用片段组成，引用片段 {cite: 来源编号, text: 显示文字} 会渲染为可点击的原文引用。
+ */
+const CATEGORIES = [
+  { key: "analytics", name: "工业分析软件", color: "var(--cat-other)" },
+  { key: "platform", name: "工业数据平台", color: "var(--cat-platform)" },
+  { key: "timeseries", name: "时序数据分析", color: "var(--cat-other)" },
+  { key: "phm", name: "振动分析与 PHM", color: "var(--cat-phm)" },
+  { key: "agent", name: "工业智能体与工作流", color: "var(--cat-agent)" },
+  { key: "application", name: "相关生产应用", color: "var(--cat-other)" },
+];
+
+const ARTICLES = [
+  {
+    id: "litmus-edge-4-4",
+    summary: {
+      reading: "统一设备数据结构和边缘模型管理，并支持调用设备操作。",
+      insight: "有机会减少跨工厂的数据适配，让分析结果衔接生产操作。",
+    },
+    category: "platform",
+    date: "2026-10-20",
+    publisher: "Litmus",
+    basis: "依据：厂商发布与产品技术文档",
+    title: "Litmus Edge 4.4：统一组织设备数据、设备背景与边缘模型",
+    sources: [
+      { id: "s1", org: "Litmus", kind: "厂商发布", date: "2026 年 10 月 20 日",
+        title: "Litmus Edge 4.4.0 is Now Available: Richer Context, More Ways to Share, An Easier Path to AI",
+        url: "https://litmus.io/blog/litmus-edge-4-4-now-available" },
+      { id: "s2", org: "Litmus", kind: "产品技术文档", date: null, title: "Digital Twins",
+        location: "How Digital Twins works、Models 与 Instances 章节",
+        url: "https://docs.litmus.io/litmusedge/product-features/digital-twins" },
+    ],
+    reading: {
+      lead: "Litmus Edge 4.4 将带有设备背景的数据、边缘 AI 资源管理和设备操作能力进一步结合，为工业分析应用提供更完整的运行环境。",
+      blocks: [
+        { p: ["Litmus 发布了工业边缘数据平台 Edge 4.4.0 长期支持版本，重点涉及设备数据组织、AI 资源管理和工业系统连接。", { cite: "s1", text: "官方发布" }] },
+        { p: ["工业分析面对的一个实际问题是：收到温度、电流或振动数值后，还需要知道它属于哪台设备、位于哪条产线，以及应该按照什么业务含义使用。"] },
+        { p: ["Litmus 的数字孪生功能通过“模型与实例”组织这些信息。模型定义一类设备的数据结构，实例对应实际设备，把实时测量值与制造商、工厂、区域等信息组合起来。同类设备可以沿用统一结构，同时保留各自的数据映射，方便下游分析应用使用。", { cite: "s2", text: "产品技术文档" }] },
+        { p: ["此次版本发布强调了三项能力："] },
+        { ul: [
+          { strong: "按设备层级发布数据。", text: "与 Litmus Unify 的连接利用设备层级和元数据构建消息主题，让不同产线和工厂的数据按照一致的方式组织。" },
+          { strong: "集中管理边缘 AI 资源。", text: "AI Suite 将模型服务连接和 TensorFlow 模型管理集中到同一入口，便于查看和管理边缘节点上的 AI 资源。" },
+          { strong: "调用设备操作。", text: "OPC UA Advanced Client 支持调用设备提供的方法，例如加载配方或启动任务，为分析流程连接后续设备操作提供条件。", cite: { cite: "s1", text: "版本能力说明" } },
+        ] },
+        { p: ["目前公开材料主要说明产品能力，没有提供此次版本缩短部署时间或降低故障率的量化验证。"] },
+      ],
+    },
+    insight: {
+      lead: "统一设备数据的含义和结构，有机会减少工业分析应用跨工厂推广时的重复适配，并让分析结果更容易连接生产操作。",
+      blocks: [
+        { p: ["同一套异常分析功能推广到另一家工厂时，往往需要重新确认测点、设备归属和数据结构。统一设备模型可以让更多配置得到复用，把部分重复接入工作转化为按设备实例配置。其直接帮助体现在应用部署和维护环节，预测模型能否复用仍取决于工况与数据分布。"] },
+        { p: ["边缘模型管理与设备方法调用进一步扩展了平台的应用范围：设备监测、质量分析或能耗优化结果，可以连接后续处理流程，减少不同系统之间的人工传递。"] },
+        { p: ["对工业软件行业而言，这种产品组合值得关注的地方，是它能否降低分析功能进入生产环境的集成成本。具体收益仍需要通过项目中的配置工作量、维护成本和运行效果来验证。"] },
+      ],
+    },
+  },
+  {
+    id: "low-cost-bearing",
+    summary: {
+      reading: "仅用健康数据建立参考，低成本试验识别部分轴承缺陷，仍存在漏检。",
+      insight: "适合探索普通设备异常筛查，现场诊断与寿命预测能力仍待验证。",
+    },
+    category: "phm",
+    date: "2026-10-23",
+    publisher: "《电子学》（Electronics）",
+    basis: "依据：期刊论文全文",
+    title: "低成本轴承监测：用同转速下的健康状态识别异常",
+    sources: [
+      { id: "p1", org: "格拉斯哥大学论文库", kind: "论文摘要与出版信息", date: "2026 年 10 月 23 日（论文发表）",
+        title: "Low-Cost Speed-Matched Health Indicator for Bearing Fault Detection in Low-Speed Conveyor Systems", doi: "10.3390/electronics15214916",
+        location: "Abstract 与 Published Online 出版记录",
+        url: "https://eprints.gla.ac.uk/397032/" },
+      { id: "p2", org: "格拉斯哥大学论文库", kind: "论文全文（PDF）", date: "2026 年 10 月 23 日（论文发表）",
+        title: "Low-Cost Speed-Matched Health Indicator for Bearing Fault Detection in Low-Speed Conveyor Systems", doi: "10.3390/electronics15214916",
+        location: "第 20 页表 6；第 21–22 页第 5 节结论",
+        url: "https://eprints.gla.ac.uk/397032/1/397032.pdf" },
+    ],
+    reading: {
+      lead: "这项研究利用同转速下的健康振动数据建立异常指标，在低成本试验台上识别了部分轴承缺陷，但尚未证明可靠的现场诊断或寿命预测能力。",
+      blocks: [
+        { p: ["论文《面向低速输送系统轴承故障检测的低成本转速匹配健康指标》关注一个具体问题：传感器带宽有限、缺少已标注故障样本时，如何判断输送机轴承的状态是否偏离正常？"] },
+        { p: ["作者提出 Z-CHI 综合健康指标，将振动均方根、峭度和稳健峰值因子与相同转速下的健康参考比较，再组合成异常程度分数。参考值和检测阈值仅由健康数据确定，特征向上或向下偏离均可增加分数。", { cite: "p1", text: "论文摘要与出版信息" }] },
+        { p: ["实验采用约 40 美元的传感硬件、400 Hz 采样，以及人工制造外圈缺陷的轴承。论文报告的结果如下："] },
+        { table: {
+          head: ["验证项目", "结果"],
+          rows: [
+            ["较轻缺陷，157 与 211 转/分钟", "六次测试均超过检测阈值"],
+            ["健康数据的嵌套留一评估", "十二次留出测试均未超过阈值"],
+            ["较重缺陷，157 转/分钟", "三次中仅一次超过阈值"],
+            ["较重缺陷，211 转/分钟", "两次保留测试均超过阈值"],
+            ["单一特征对照", "双侧峭度指标也取得了相近表现"],
+          ],
+        } },
+        { p: ["结果来自少量试件的重复测试，不能直接换算为工业现场的检测率或误报率。尤其是较重缺陷在较低转速下仍有漏检，表明异常分数与损伤程度之间并不存在已验证的稳定对应关系。", { cite: "p2", text: "论文全文：表 6 与结论" }] },
+      ],
+    },
+    insight: {
+      lead: "这项研究为扩大普通设备的低成本监测覆盖提供了参考，较明确的应用方向是异常筛查。",
+      blocks: [
+        { p: ["对于数量多、单机价值有限的输送设备，硬件投入和故障样本积累都会限制监测覆盖。利用健康数据建立参考，可以降低对已标注故障样本的依赖，使部分设备先具备初步筛查能力，再对异常设备进行进一步检查。"] },
+        { p: ["方法上值得借鉴的是“按运行条件建立参考”和“保留特征双向变化”。转速会影响振动特征，而故障也不一定表现为所有指标持续升高。把运行条件与特征变化方式纳入指标设计，有助于避免过度依赖单一上限阈值。"] },
+        { p: ["但健康指标只能说明状态偏离了参考，偏离原因还可能包括负载、润滑或其他变化。故障归因、损伤跟踪和剩余寿命预测，需要独立设备和长期退化数据支持。这篇论文提供了进一步研究的起点，尚不足以支持完整的工业 PHM 能力声明。"] },
+      ],
+    },
+  },
+  {
+    id: "siemens-nvidia-planning",
+    summary: {
+      reading: "结合物料、产能和交期生成排产方案，经仿真验证后交由人员批准。",
+      insight: "连接规划与仿真工具，有机会缩短插单、缺料后的重新规划过程。",
+    },
+    category: "agent",
+    date: "2026-10-19",
+    publisher: "西门子、NVIDIA",
+    basis: "依据：厂商发布与合作方说明",
+    title: "西门子与 NVIDIA：生产规划智能体在数字孪生中验证方案",
+    sources: [
+      { id: "x1", org: "西门子", kind: "厂商新闻发布", date: "2026 年 10 月 19 日",
+        title: "Siemens partners with NVIDIA to advance AI-driven, autonomous factories",
+        url: "https://press.siemens.com/global/en/pressrelease/siemens-partners-nvidia-advance-ai-driven-autonomous-factories" },
+      { id: "x2", org: "NVIDIA", kind: "合作方说明（活动汇总页）", date: "2026 年 10 月 12 日至 24 日（页面标注）",
+        title: "NVIDIA GTC Berlin: What's Next in AI",
+        location: "2026 年 10 月 19 日条目：Siemens and NVIDIA Put Industrial AI to Work in Erlangen",
+        url: "https://blogs.nvidia.com/gtc-berlin-2026-news/" },
+    ],
+    reading: {
+      lead: "西门子与 NVIDIA 在实际工厂中测试生产规划智能体，将方案生成、仿真验证和人工批准后的业务执行连接起来。",
+      blocks: [
+        { p: ["双方公布了德国埃尔朗根电子工厂的工业 AI 应用进展。收到新订单后，生产规划智能体可以生成多个生产方案，展示不同安排对生产指标的影响，并在执行前通过工厂数字孪生进行验证。", { cite: "x1", text: "西门子官方发布" }] },
+        { p: ["这类任务需要同时考虑物料、产能、交期和换线安排。优先处理一个订单，可能影响其他订单的交付，也可能增加产品切换的时间与成本。"] },
+        { p: ["根据 NVIDIA 的说明，Siemens Intelligence Center X 智能体调用工厂数据和规划工具，综合评估这些条件。团队可以在真实产线继续运行时，通过数字孪生测试拟议调整。人员审核并批准方案后，智能体才通过连接的规划系统实施允许的变更。", { cite: "x2", text: "NVIDIA 应用说明" }] },
+        { p: ["这个案例的亮点集中在三个相互衔接的环节："] },
+        { ul: [
+          { strong: "形成可选方案。", text: "将订单变化与生产约束结合，生成不同安排。" },
+          { strong: "展示方案后果。", text: "通过生产指标和仿真结果，让人员了解每种安排的影响。" },
+          { strong: "连接实际执行。", text: "将获批方案送入规划系统，保留人员审核环节。" },
+        ] },
+        { p: ["西门子称，这类生产规划可能带来最高 20% 的成本节约。不过，公开稿没有提供完整测算口径、样本或长期对照结果，该数字应视为厂商披露的潜在收益。", { cite: "x1", text: "收益表述原文" }] },
+      ],
+    },
+    insight: {
+      lead: "连接规划工具与仿真环境，有机会缩短生产变化后的重新规划过程，让更多可行方案得到评估并进入实际业务流程。",
+      blocks: [
+        { p: ["插单、缺料或交期变化发生后，企业需要快速判断：哪些安排仍然可行，会影响哪些订单，以及各自需要付出什么代价。智能体协调工厂数据、规划工具和仿真环境，有机会减少跨系统收集信息、反复计算和核对的工作。"] },
+        { p: ["对工业软件行业而言，这个案例展示了专业能力的组合价值。排程工具处理生产约束，数字孪生帮助检查方案后果，智能体组织工具调用和结果，人员负责审核取舍。这些能力共同完成一项具体的生产管理任务。"] },
+        { p: ["这种方式对订单变化频繁、资源约束复杂的制造场景具有参考意义。实际效果仍取决于数据准确性、规划工具可靠性，以及仿真环境对真实生产的反映程度。当前案例说明了真实工厂中的开发与测试进展，跨工厂推广的成本和收益仍需进一步验证。"] },
+      ],
+    },
+  },
+];
+
+/* 今日摘要的期次信息与条目顺序（按编辑排序，不按发布日期） */
+const DIGEST = {
+  publishTime: "08:30",
+  articleIds: ["siemens-nvidia-planning", "litmus-edge-4-4", "low-cost-bearing"],
+};
+
+/* ---------- 通用工具 ---------- */
+const $ = (id) => document.getElementById(id);
+const byId = (id) => ARTICLES.find((a) => a.id === id);
+const catOf = (key) => CATEGORIES.find((c) => c.key === key);
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function formatDate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return `${y}年${m}月${d}日`;
+}
+
+/*
+ * 演示状态。真实产品中，重大消息标识由后端的重大消息判断生成，阅读状态由后端按成员保存。
+ * 原型中只保存在页面内存里，刷新后恢复初始值。
+ */
+const demoState = {
+  majorIds: new Set(["siemens-nvidia-planning"]),
+  readIds: new Set(),
+};
+
+/* 发布信息分两行：类别与状态；来源与原始发布日期。 */
+function metaHtml(article, withReadState = false) {
+  const cat = catOf(article.category);
+  const major = demoState.majorIds.has(article.id) ? `<span class="major">重大</span>` : "";
+  const readState = !withReadState ? ""
+    : demoState.readIds.has(article.id)
+      ? `<span class="read-state read">已读</span>`
+      : `<span class="read-state unread">未读</span>`;
+  return `<div class="meta">
+    <div class="meta-top">${major}<span class="cat" style="color:${cat.color}">${escapeHtml(cat.name)}</span>${readState}</div>
+    <div class="meta-origin"><span>${escapeHtml(article.publisher)}</span><span class="sep">·</span><time datetime="${article.date}">${formatDate(article.date)}</time></div>
+  </div>`;
+}
+
+let toastTimer = null;
+function showToast(text) {
+  const toast = $("toast");
+  toast.textContent = text;
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+}
+
+/* ---------- 首页 ---------- */
+const homeState = { mode: "digest", category: "all" };
+
+function currentHomeArticles() {
+  const base = homeState.mode === "digest"
+    ? DIGEST.articleIds.map(byId)
+    : [...ARTICLES].sort((a, b) => b.date.localeCompare(a.date));
+  return base;
+}
+
+function renderChips() {
+  const base = currentHomeArticles();
+  // 只显示当前列表中有内容的类别，避免出现一排点开为空的筛选项
+  const present = CATEGORIES.filter((c) => base.some((a) => a.category === c.key));
+  const chips = [{ key: "all", name: "全部", n: base.length }]
+    .concat(present.map((c) => ({ key: c.key, name: c.name, n: base.filter((a) => a.category === c.key).length })));
+  $("chips").innerHTML = chips.map((c) =>
+    `<button class="chip ${homeState.category === c.key ? "active" : ""}" data-cat="${c.key}">${escapeHtml(c.name)}<span class="n">${c.n}</span></button>`
+  ).join("");
+}
+
+function renderHomeList() {
+  const items = currentHomeArticles().filter((a) => homeState.category === "all" || a.category === homeState.category);
+  if (!items.length) {
+    $("homeList").innerHTML = `<div class="empty">本期没有该类别的内容</div>`;
+    return;
+  }
+  if (homeState.mode === "digest") {
+    $("homeList").innerHTML = items.map((a) => `
+      <button class="card ${demoState.readIds.has(a.id) ? "is-read" : ""}" data-open="${a.id}">
+        ${metaHtml(a, true)}
+        <h3>${escapeHtml(a.title)}</h3>
+        <div class="brief read"><b>解读</b><span>${escapeHtml(a.summary.reading)}</span></div>
+        <div class="brief ins"><b>洞察</b><span>${escapeHtml(a.summary.insight)}</span></div>
+      </button>`).join("") + `<div class="list-end">本期共 ${items.length} 条</div>`;
+  } else {
+    $("homeList").innerHTML = items.map((a) => `
+      <button class="latest-item ${demoState.readIds.has(a.id) ? "is-read" : ""}" data-open="${a.id}">
+        ${metaHtml(a, true)}
+        <h3>${escapeHtml(a.title)}</h3>
+        <p>${escapeHtml(a.summary.reading)}</p>
+      </button>`).join("");
+  }
+}
+
+function renderHome() {
+  const items = currentHomeArticles();
+  const isDigest = homeState.mode === "digest";
+  const unread = items.filter((a) => !demoState.readIds.has(a.id)).length;
+  const majorCount = items.filter((a) => demoState.majorIds.has(a.id)).length;
+  $("homeSub").textContent = [
+    `${isDigest ? "每日摘要" : "最新文章"} · ${items.length} 条`,
+    majorCount ? `重大 ${majorCount}` : "",
+    unread ? `未读 ${unread}` : "全部已读",
+    isDigest ? `${DIGEST.publishTime} 发布` : "",
+  ].filter(Boolean).join(" · ");
+  $("latestCount").textContent = ARTICLES.length;
+  document.querySelectorAll("#segment button").forEach((b) => b.classList.toggle("active", b.dataset.mode === homeState.mode));
+  renderChips();
+  renderHomeList();
+}
+
+$("segment").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-mode]");
+  if (!btn || btn.dataset.mode === homeState.mode) return;
+  homeState.mode = btn.dataset.mode;
+  homeState.category = "all";
+  renderHome();
+});
+
+$("chips").addEventListener("click", (e) => {
+  const chip = e.target.closest(".chip");
+  if (!chip) return;
+  homeState.category = chip.dataset.cat;
+  renderChips();
+  renderHomeList();
+});
+
+
+
+/* ---------- 文章详情 ---------- */
+let currentArticle = null;
+const favorites = new Set();
+
+function inlineHtml(parts) {
+  return parts.map((part) => typeof part === "string"
+    ? escapeHtml(part)
+    : `<button class="cite" data-source="${part.cite}">${escapeHtml(part.text)}</button>`
+  ).join("");
+}
+
+function blocksHtml(blocks) {
+  return blocks.map((block) => {
+    if (block.p) return `<p class="body">${inlineHtml(block.p)}</p>`;
+    if (block.ul) {
+      return `<ul class="body">${block.ul.map((li) =>
+        `<li><strong>${escapeHtml(li.strong)}</strong>${escapeHtml(li.text)}${li.cite ? inlineHtml([li.cite]) : ""}</li>`
+      ).join("")}</ul>`;
+    }
+    if (block.table) {
+      const t = block.table;
+      return `<div class="table-wrap"><table${t.head.length === 2 ? ' class="table-two-col"' : ""}>
+        <thead><tr>${t.head.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>
+        <tbody>${t.rows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table></div>`;
+    }
+    return "";
+  }).join("");
+}
+
+/* 统计每个来源在正文中被引用的位置，例如“解读第 1 段” */
+function citePositions(article) {
+  const positions = {};
+  [["解读", article.reading.blocks], ["洞察", article.insight.blocks]].forEach(([section, blocks]) => {
+    let paragraphNo = 0;
+    blocks.forEach((block) => {
+      if (block.p) paragraphNo += 1;
+      const parts = block.p || (block.ul ? block.ul.map((li) => li.cite).filter(Boolean) : []);
+      parts.filter((p) => typeof p === "object").forEach((p) => {
+        // 段落序号只计自然段，列表和表格不计入
+        const label = block.ul ? `${section}列表` : `${section}第 ${paragraphNo} 段`;
+        (positions[p.cite] = positions[p.cite] || []).push(`${label}「${p.text}」`);
+      });
+    });
+  });
+  return positions;
+}
+
+function renderDetail(article) {
+  currentArticle = article;
+  $("article").innerHTML = `
+    ${metaHtml(article)}
+    <h1>${escapeHtml(article.title)}</h1>
+    <span class="basis">${escapeHtml(article.basis)}</span>
+    <section class="section">
+      <h2 class="section-title">解读</h2>
+      <p class="lead">${escapeHtml(article.reading.lead)}</p>
+      ${blocksHtml(article.reading.blocks)}
+    </section>
+    <section class="section ins">
+      <h2 class="section-title">洞察</h2>
+      <p class="lead">${escapeHtml(article.insight.lead)}</p>
+      ${blocksHtml(article.insight.blocks)}
+    </section>`;
+  $("sources").innerHTML = `<h2>来源（${article.sources.length}）</h2>` + article.sources.map((s, i) => `
+    <button class="source-row" data-source="${s.id}">
+      <span class="idx">${i + 1}</span>
+      <span><div class="name">${escapeHtml(s.org)} · ${escapeHtml(s.kind)}</div>
+        <div class="sm">${escapeHtml(s.title || new URL(s.url).hostname)}</div></span>
+      <span class="arrow">›</span>
+    </button>`).join("");
+  updateFavButton();
+}
+
+function updateFavButton() {
+  const on = currentArticle && favorites.has(currentArticle.id);
+  $("favBtn").classList.toggle("on", on);
+  $("favBtn").textContent = on ? "★ 已收藏" : "☆ 收藏";
+}
+
+$("favBtn").addEventListener("click", () => {
+  if (!currentArticle) return;
+  if (favorites.has(currentArticle.id)) favorites.delete(currentArticle.id); else favorites.add(currentArticle.id);
+  updateFavButton();
+  showToast(favorites.has(currentArticle.id) ? "已收藏" : "已取消收藏");
+});
+$("shareBtn").addEventListener("click", () => showToast("接收者需登录并通过团队成员校验后才能阅读"));
+$("toSourcesBtn").addEventListener("click", () => $("sources").scrollIntoView({ behavior: "smooth", block: "start" }));
+
+/* ---------- 来源详情浮层 ---------- */
+function openSource(sourceId) {
+  const s = currentArticle.sources.find((x) => x.id === sourceId);
+  const positions = citePositions(currentArticle)[sourceId] || [];
+  const missing = `<span class="missing">未记录</span>`;
+  $("sheet").innerHTML = `
+    <div class="grip"></div>
+    <h3>来源详情</h3>
+    <dl class="kv">
+      <dt>机构</dt><dd>${escapeHtml(s.org)}</dd>
+      <dt>类型</dt><dd>${escapeHtml(s.kind)}</dd>
+      <dt>原文名称</dt><dd>${s.title ? escapeHtml(s.title) : missing}</dd>
+      <dt>日期</dt><dd>${s.date ? escapeHtml(s.date) : '<span class="missing">来源未注明</span>'}</dd>
+      ${s.doi ? `<dt>DOI</dt><dd>${escapeHtml(s.doi)}</dd>` : ""}
+      ${s.location ? `<dt>原文定位</dt><dd>${escapeHtml(s.location)}</dd>` : ""}
+      <dt>本文引用</dt><dd>${positions.map(escapeHtml).join("<br>")}</dd>
+      <dt>链接</dt><dd class="url">${escapeHtml(s.url)}</dd>
+    </dl>
+    <div class="btns">
+      <button class="btn-plain" data-close>关闭</button>
+      <button class="btn-primary" data-copy="${escapeHtml(s.url)}">复制链接</button>
+    </div>`;
+  $("mask").classList.add("show");
+  $("sheet").classList.add("show");
+}
+
+function closeSheet() {
+  $("mask").classList.remove("show");
+  $("sheet").classList.remove("show");
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (err) {
+    // 部分预览环境禁止剪贴板接口，退回到选中文本复制
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand("copy"); } catch (e) { /* 复制失败时仍给出链接文本 */ }
+    area.remove();
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const cite = e.target.closest("[data-source]");
+  if (cite && currentArticle && !e.target.closest("#sheet")) {
+    openSource(cite.dataset.source);
+    return;
+  }
+  if (e.target.closest("[data-close]") || e.target === $("mask")) closeSheet();
+  const copyBtn = e.target.closest("[data-copy]");
+  if (copyBtn) {
+    copyText(copyBtn.dataset.copy).then(() => {
+      closeSheet();
+      showToast("链接已复制，可在浏览器中打开");
+    });
+  }
+});
+
+/* ---------- 专题与周报数据：从三篇样稿组织，不补造新发布 ---------- */
+const FACETS = [
+  { key: "field", name: "领域" }, { key: "product", name: "产品" },
+  { key: "org", name: "机构" }, { key: "tech", name: "技术主题" },
+];
+const FIELD_DESCRIPTIONS = {
+  analytics: "过程分析、异常检测与工业分析工具。",
+  platform: "设备数据接入、语义组织与边缘模型管理。",
+  timeseries: "时序预测、表征学习与多变量分析方法。",
+  phm: "振动信号、设备故障诊断与健康管理。",
+  agent: "工具调用、生产规划与工业业务执行。",
+  application: "质量、能耗、运维与生产优化应用。",
+};
+const TOPICS = [
+  ...CATEGORIES.map(c => ({ id: c.key, name: c.name, facet: "field", color: c.color,
+    description: FIELD_DESCRIPTIONS[c.key], articleIds: ARTICLES.filter(a => a.category === c.key).map(a => a.id) })),
+  { id: "edge", name: "Litmus Edge", facet: "product", description: "4.4 版本：设备背景、边缘 AI 与设备方法调用。", articleIds: ["litmus-edge-4-4"] },
+  { id: "intelligence-center", name: "Siemens Intelligence Center X", facet: "product", description: "生产规划智能体与工厂数字孪生协同。", articleIds: ["siemens-nvidia-planning"] },
+  { id: "litmus", name: "Litmus", facet: "org", description: "工业边缘数据平台与设备数据组织。", articleIds: ["litmus-edge-4-4"] },
+  { id: "siemens", name: "西门子", facet: "org", description: "生产规划、工厂仿真与智能体应用。", articleIds: ["siemens-nvidia-planning"] },
+  { id: "nvidia", name: "NVIDIA", facet: "org", description: "与西门子合作开展工厂智能体应用。", articleIds: ["siemens-nvidia-planning"] },
+  { id: "electronics", name: "《电子学》（Electronics）", facet: "org", description: "低速输送系统轴承异常检测研究。", articleIds: ["low-cost-bearing"] },
+  { id: "equipment-context", name: "设备数据上下文", facet: "tech", description: "将设备属性、测点与层级组织为可复用的数据结构。", articleIds: ["litmus-edge-4-4"] },
+  { id: "healthy-reference", name: "变转速下的健康参考", facet: "tech", description: "按转速比较健康振动特征，识别偏离正常的状态。", articleIds: ["low-cost-bearing"] },
+  { id: "planning-simulation", name: "排产方案与仿真验证", facet: "tech", description: "生成备选方案、检查生产影响，再由人员批准执行。", articleIds: ["siemens-nvidia-planning"] },
+];
+const WEEKLY_REPORT = {
+  id: "2026-10-19", period: "2026年10月19日—10月25日", title: "从设备数据到生产决策",
+  summary: "设备数据如何复用，低成本监测能做到哪一步，生产规划智能体如何连接实际业务。",
+  overview: "设备上下文、运行条件与方案验证，是本期三项进展各自强调的应用条件。它们分别影响分析软件的数据适配、异常筛查的可靠性和生产方案的执行。三项进展的证据性质不同，不能合并理解为已经得到验证的整体解决方案。",
+  themes: [
+    { title: "跨工厂分析先要统一设备数据", articleId: "litmus-edge-4-4", scope: "产品发布 · 单项进展",
+      reading: "Litmus 将设备背景、边缘 AI 管理和设备操作连接放入同一个平台。",
+      explanation: "Edge 4.4 通过设备模型与实例组织测点和静态属性，结合设备层级发布数据，并集中管理边缘 AI 资源。OPC UA 设备方法调用进一步提供了连接后续操作的条件。相关能力来自厂商发布与技术文档。",
+      insight: "标准化设备上下文，有机会减少分析应用在不同产线之间重复适配的工作。",
+      help: "工业分析软件既需要数值，也需要理解数值所属的设备、位置和工艺背景。复用设备模型有利于建立一致的数据接口，但效果取决于现场映射质量。能够调用设备方法，也不代表已经具备经过验证的自动控制流程。" },
+    { title: "低成本振动监测的价值与边界", articleId: "low-cost-bearing", scope: "期刊论文 · 单项研究",
+      reading: "同转速健康参考降低了对故障样本的依赖，但试验仍出现漏检。",
+      explanation: "Z-CHI 将振动均方根、峭度和稳健峰值因子与同转速健康参考比较。约 40 美元的传感硬件在少量试件测试中识别了部分人工缺陷；较重缺陷在 157 转/分钟下，三次测试仅一次超过阈值。单一峭度指标也有相近表现。",
+      insight: "普通设备的初步异常筛查值得探索，故障诊断和寿命预测仍需要独立证据。",
+      help: "健康参考可以帮助缺少故障标签的设备先建立筛查能力。面向现场应用，还需区分转速、负载、润滑等因素的影响，并验证跨设备稳定性。这一研究不能支持用异常分数直接表示损伤程度，也不能将少量重复测试结果当成现场检测率。" },
+    { title: "让排产方案先经过仿真验证", articleId: "siemens-nvidia-planning", scope: "厂商案例 · 工厂开发与测试",
+      reading: "西门子与 NVIDIA 把方案生成、工厂仿真和人工批准后的执行串联起来。",
+      explanation: "生产规划智能体结合物料、产能和交期生成候选安排，利用工厂数字孪生检查影响，再将获批变更交由连接的规划系统实施。公开资料描述了埃尔朗根工厂的开发与测试进展。",
+      insight: "专业规划工具与仿真环境的协作，有机会缩短生产变化后的重新规划过程。",
+      help: "对于插单和资源约束频繁变化的场景，多方案评估有助于理解交付与换线之间的取舍。实际收益取决于生产数据、工具与仿真的可靠性。厂商提及最高 20% 的潜在成本节约，但公开资料不足以验证长期收益或跨工厂复制效果。" },
+  ],
+};
+
+const follows = new Set();
+const notificationPrefs = { daily: false, major: false, weekly: false };
+const topicState = { facet: "field", query: "" };
+const scrollPositions = new Map();
+let currentPath = "";
+let articleTab = "/";
+const topicById = id => TOPICS.find(t => t.id === id);
+
+function emptyHtml(title, message, action = "", path = "/topics") {
+  return `<div class="empty-state"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(message)}</p>${action ? `<button class="text-action" data-nav="${path}">${escapeHtml(action)}</button>` : ""}</div>`;
+}
+
+function followHtml(topic) {
+  const on = follows.has(topic.id);
+  return `<button class="follow-btn" data-follow="${topic.id}" aria-pressed="${on}" aria-label="${on ? "取消关注" : "关注"}${escapeHtml(topic.name)}">${on ? "已关注" : "＋ 关注"}</button>`;
+}
+
+function topicCardHtml(topic) {
+  return `<div class="topic-card"><div class="topic-top"><button class="topic-open" data-nav="/topic/${topic.id}">
+    <h2 style="color:${topic.color || "var(--text)"}">${escapeHtml(topic.name)}</h2><span class="topic-count">${topic.articleIds.length} 篇文章</span>
+    <p>${escapeHtml(topic.description)}</p></button>${followHtml(topic)}</div></div>`;
+}
+
+function articleListHtml(articles) {
+  return articles.map(a => `<button class="latest-item" data-open="${a.id}">${metaHtml(a, true)}<h3>${escapeHtml(a.title)}</h3><p>${escapeHtml(a.summary.reading)}</p></button>`).join("");
+}
+
+function renderTopics() {
+  $("topicsView").innerHTML = `<div class="page-head"><h1>专题探索</h1><p>6 个领域 · ${ARTICLES.length} 篇文章</p>
+    <div class="search-box"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
+    <input id="topicSearch" type="search" aria-label="搜索文章、产品或机构" placeholder="搜索文章、产品或机构" value="${escapeHtml(topicState.query)}"><button id="clearSearch" ${topicState.query ? "" : "hidden"}>清空</button></div></div>
+    <div class="facet-tabs" role="group" aria-label="专题分类">${FACETS.map(f => `<button data-facet="${f.key}" class="${f.key === topicState.facet ? "active" : ""}" aria-pressed="${f.key === topicState.facet}">${f.name}</button>`).join("")}</div>
+    <div class="page-stack" id="topicResults"></div>`;
+  renderTopicResults();
+}
+
+function renderTopicResults() {
+  const query = topicState.query.trim().toLocaleLowerCase();
+  $("clearSearch").hidden = !topicState.query;
+  if (query) {
+    const results = ARTICLES.filter(a => {
+      const topicNames = TOPICS.filter(t => t.articleIds.includes(a.id)).map(t => t.name).join(" ");
+      return `${a.title} ${a.publisher} ${topicNames} ${JSON.stringify(a.reading)} ${JSON.stringify(a.insight)}`.toLocaleLowerCase().includes(query);
+    });
+    $("topicResults").innerHTML = `<h2 class="section-label">找到 ${results.length} 篇文章</h2>` + (results.length ? articleListHtml(results) : emptyHtml("没有匹配的文章", "试试其他关键词，如“振动”或“Litmus”。"));
+  } else {
+    $("topicResults").innerHTML = TOPICS.filter(t => t.facet === topicState.facet).map(topicCardHtml).join("");
+  }
+}
+
+function renderTopic(topic) {
+  const articles = topic.articleIds.map(byId);
+  $("topicView").innerHTML = `<div class="topic-detail-head"><span class="eyebrow">${FACETS.find(f => f.key === topic.facet).name}</span><h1>${escapeHtml(topic.name)}</h1>
+    <p>${escapeHtml(topic.description)}</p><div class="detail-meta"><span>${articles.length} 篇文章</span>${followHtml(topic)}</div></div>
+    <div class="page-stack">${articles.length ? articleListHtml(articles) : emptyHtml("暂无相关文章", "这个领域暂未收录文章。")}</div>`;
+}
+
+function renderWeekly() {
+  const report = WEEKLY_REPORT;
+  $("weeklyView").innerHTML = `<div class="page-head"><h1>每周情报</h1><p>1 期周报 · 3 个主题</p></div><div class="page-stack"><h2 class="section-label">2026 年 10 月</h2>
+    <button class="report-card" data-nav="/report/${report.id}"><span class="eyebrow">10月19日—10月25日</span><h2>${report.title}</h2><p>${report.summary}</p><div class="report-foot"><span>3 个主题 · 3 篇关联文章</span><span>查看周报 ›</span></div></button></div>`;
+}
+
+function renderReport() {
+  const r = WEEKLY_REPORT;
+  $("reportView").innerHTML = `<div class="week-overview"><span class="eyebrow">${r.period}</span><h1>${r.title}</h1><div class="theme-scope">3 个主题 · 3 篇关联文章</div><p>${r.overview}</p></div>` + r.themes.map((t, i) => {
+    const a = byId(t.articleId);
+    return `<section class="week-theme"><span class="eyebrow">主题 ${String(i + 1).padStart(2, "0")}</span><h2>${t.title}</h2><span class="theme-scope">${t.scope}</span>
+      <div class="section"><h3 class="section-title">解读</h3><p class="lead">${t.reading}</p><p class="body">${t.explanation}</p></div>
+      <div class="section ins"><h3 class="section-title">洞察</h3><p class="lead">${t.insight}</p><p class="body">${t.help}</p></div>
+      <button class="related-article" data-open="${a.id}"><span>关联文章 · ${escapeHtml(a.publisher)} · ${formatDate(a.date)}</span><strong>${escapeHtml(a.title)} ›</strong></button></section>`;
+  }).join("") + `<div class="article-end"></div>`;
+}
+
+function menuRow(label, path, value = "") {
+  return `<button class="menu-row" data-nav="${path}"><span>${label}</span><span class="value">${value}</span><span class="chevron">›</span></button>`;
+}
+
+function renderMe() {
+  $("meView").innerHTML = `<div class="page-stack"><div class="panel"><div class="profile"><div class="avatar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg></div><div><h1>团队成员</h1><p>账号待接入</p></div></div>
+    <div class="profile-stats"><button data-nav="/me/favorites"><strong>${favorites.size}</strong>收藏</button><button data-nav="/me/follows"><strong>${follows.size}</strong>关注</button><button data-nav="/me/history"><strong>${demoState.readIds.size}</strong>已读</button></div></div>
+    <div class="panel menu-panel">${menuRow("我的收藏", "/me/favorites", `${favorites.size} 篇`)}${menuRow("关注的专题", "/me/follows", `${follows.size} 个`)}${menuRow("阅读记录", "/me/history", `${demoState.readIds.size} 篇`)}</div>
+    <div class="panel menu-panel">${menuRow("通知偏好", "/me/notifications", "渠道未接入")}${menuRow("账号与团队", "/me/account", "待接入")}</div></div>`;
+}
+
+const PERSONAL_TITLES = { favorites: "我的收藏", follows: "关注的专题", history: "阅读记录", notifications: "通知偏好", account: "账号与团队" };
+function renderPersonal(kind) {
+  let content = "";
+  if (kind === "favorites" || kind === "history") {
+    const ids = [...(kind === "favorites" ? favorites : demoState.readIds)].reverse();
+    content = ids.length ? `<h2 class="section-label">${ids.length} 篇 · ${kind === "favorites" ? "按最近收藏排序" : "按最近阅读排序"}</h2>` + articleListHtml(ids.map(byId))
+      : emptyHtml(kind === "favorites" ? "还没有收藏文章" : "还没有阅读记录", kind === "favorites" ? "文章详情中的收藏会出现在这里。" : "打开文章后会保留阅读记录。", "浏览今日情报", "/");
+  } else if (kind === "follows") {
+    const topics = [...follows].map(topicById);
+    content = topics.length ? `<h2 class="section-label">已关注 ${topics.length} 个专题</h2>` + topics.map(topicCardHtml).join("") : emptyHtml("还没有关注专题", "可关注领域、产品、机构或技术主题。", "探索专题");
+  } else if (kind === "notifications") {
+    const options = [
+      { key: "daily", name: "每日摘要", description: "当天收录的重要信息" },
+      { key: "major", name: "重大消息", description: "重要产品发布与研究进展单独提醒" },
+      { key: "weekly", name: "每周情报", description: "一周新闻与研究的主题汇总" },
+    ];
+    content = `<div class="panel notice"><strong>通知渠道未接入</strong><p>以下为接收偏好。实际发送还需可用的消息渠道及对应授权，目前不会发送通知。</p></div><div class="panel" style="padding-top:0;padding-bottom:0">` + options.map(o => `<div class="setting-row"><div class="setting-copy"><strong>${o.name}</strong><p>${o.description}</p></div><button class="toggle" role="switch" data-notification="${o.key}" aria-label="${o.name}" aria-checked="${notificationPrefs[o.key]}"></button></div>`).join("") + `</div>`;
+  } else if (kind === "account") {
+    content = `<div class="panel"><dl class="account-kv"><dt>微信账号</dt><dd>未连接</dd><dt>所属团队</dt><dd>待确认</dd><dt>成员身份</dt><dd>待校验</dd><dt>消息渠道</dt><dd>未接入</dd></dl></div><div class="panel notice"><strong>成员访问</strong><p>正式接入后，阅读和分享内容均需通过团队成员校验。</p></div>`;
+  }
+  $("personalView").innerHTML = `<div class="page-head"><h1>${PERSONAL_TITLES[kind]}</h1></div><div class="page-stack">${content}</div>`;
+}
+
+/* ---------- 页面导航：保存每个入口的滚动位置 ---------- */
+function tabForPath(path) {
+  if (path.startsWith("/topic")) return "/topics";
+  if (path.startsWith("/weekly") || path.startsWith("/report")) return "/weekly";
+  if (path.startsWith("/me")) return "/me";
+  if (path.startsWith("/article")) return articleTab;
+  return "/";
+}
+
+function parentPath(path) {
+  if (path.startsWith("/topic/")) return "/topics";
+  if (path.startsWith("/report/")) return "/weekly";
+  if (path.startsWith("/me/")) return "/me";
+  return "/";
+}
+
+function navigate(path, replace = false) {
+  if (path === currentPath) return;
+  const depth = replace ? 0 : (history.state?.intelDepth || 0) + 1;
+  history[replace ? "replaceState" : "pushState"]({ intelDepth: depth }, "", "#" + path);
+  route();
+}
+
+function route() {
+  let path = location.hash.slice(1) || "/";
+  const body = $("screenBody");
+  if (currentPath) scrollPositions.set(currentPath, body.scrollTop);
+  const article = path.startsWith("/article/") && byId(path.slice(9));
+  const topic = path.startsWith("/topic/") && topicById(path.slice(7));
+  const personal = path.startsWith("/me/") && path.slice(4);
+  const report = path === `/report/${WEEKLY_REPORT.id}`;
+  if (!["/", "/topics", "/weekly", "/me"].includes(path) && !article && !topic && !report && !PERSONAL_TITLES[personal]) {
+    path = "/";
+    history.replaceState({ intelDepth: 0 }, "", "#/");
+  }
+  closeSheet();
+  currentArticle = null;
+  let view = "homeView", title = "工业情报";
+  if (article) {
+    if (currentPath && !currentPath.startsWith("/article/")) articleTab = tabForPath(currentPath);
+    if (path !== currentPath) {
+      demoState.readIds.delete(article.id);
+      demoState.readIds.add(article.id);
+    }
+    renderDetail(article); view = "detailView"; title = "文章详情";
+  } else if (topic) {
+    renderTopic(topic); view = "topicView"; title = "专题详情";
+  } else if (report) {
+    renderReport(); view = "reportView"; title = "周报详情";
+  } else if (PERSONAL_TITLES[personal]) {
+    renderPersonal(personal); view = "personalView"; title = PERSONAL_TITLES[personal];
+  } else if (path === "/topics") {
+    renderTopics(); view = "topicsView"; title = "专题";
+  } else if (path === "/weekly") {
+    renderWeekly(); view = "weeklyView"; title = "周报";
+  } else if (path === "/me") {
+    renderMe(); view = "meView"; title = "我的";
+  } else renderHome();
+  const nested = !["/", "/topics", "/weekly", "/me"].includes(path);
+  document.querySelectorAll(".view").forEach(el => el.classList.toggle("active", el.id === view));
+  $("navTitle").textContent = title;
+  $("navbar").classList.toggle("with-back", nested);
+  $("navbar").classList.toggle("bordered", nested);
+  $("tabbar").classList.toggle("hidden", nested);
+  $("actionbar").classList.toggle("show", Boolean(article));
+  document.querySelectorAll(".tab[data-nav]").forEach(el => {
+    const active = el.dataset.nav === tabForPath(path);
+    el.classList.toggle("active", active);
+    if (active) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
+  });
+  currentPath = path;
+  body.scrollTop = scrollPositions.get(path) || 0;
+}
+
+document.addEventListener("click", e => {
+  const nav = e.target.closest("[data-nav]");
+  if (nav) { navigate(nav.dataset.nav); return; }
+  const article = e.target.closest("[data-open]");
+  if (article) { navigate(`/article/${article.dataset.open}`); return; }
+  const follow = e.target.closest("[data-follow]");
+  if (follow) {
+    const id = follow.dataset.follow;
+    if (follows.has(id)) follows.delete(id); else follows.add(id);
+    const on = follows.has(id);
+    if (currentPath === "/me/follows") {
+      renderPersonal("follows");
+    } else {
+      follow.setAttribute("aria-pressed", String(on));
+      follow.setAttribute("aria-label", `${on ? "取消关注" : "关注"}${topicById(id).name}`);
+      follow.textContent = on ? "已关注" : "＋ 关注";
+    }
+    return;
+  }
+  const facet = e.target.closest("[data-facet]");
+  if (facet) {
+    topicState.facet = facet.dataset.facet;
+    topicState.query = "";
+    renderTopics();
+    $("screenBody").scrollTop = 0;
+    return;
+  }
+  if (e.target.closest("#clearSearch")) {
+    topicState.query = "";
+    $("topicSearch").value = "";
+    renderTopicResults();
+    $("topicSearch").focus();
+  }
+  const toggle = e.target.closest("[data-notification]");
+  if (toggle) {
+    const key = toggle.dataset.notification;
+    notificationPrefs[key] = !notificationPrefs[key];
+    toggle.setAttribute("aria-checked", String(notificationPrefs[key]));
+  }
+});
+
+document.addEventListener("input", e => {
+  if (e.target.id !== "topicSearch") return;
+  topicState.query = e.target.value;
+  renderTopicResults();
+});
+
+
+/* ---------- 原型说明区的演示开关（位于手机界面之外） ---------- */
+function renderDemoControls() {
+  $("demoMajor").innerHTML = ARTICLES.map((a) =>
+    `<label><input type="checkbox" data-major="${a.id}" ${demoState.majorIds.has(a.id) ? "checked" : ""}> ${escapeHtml(a.title.split("：")[0])}</label>`
+  ).join("");
+}
+
+$("demoMajor").addEventListener("change", (e) => {
+  const id = e.target.dataset.major;
+  if (!id) return;
+  if (e.target.checked) demoState.majorIds.add(id); else demoState.majorIds.delete(id);
+  route();
+});
+
+$("demoResetRead").addEventListener("click", () => {
+  demoState.readIds.clear();
+  route();
+});
+
+renderDemoControls();
+
+$("backBtn").addEventListener("click", () => {
+  if (history.state?.intelDepth > 0) history.back();
+  else navigate(parentPath(currentPath), true);
+});
+
+history.replaceState({ intelDepth: 0 }, "");
+window.addEventListener("popstate", route);
+window.addEventListener("hashchange", () => {
+  if ((location.hash.slice(1) || "/") !== currentPath) route();
+});
+route();
+</script>
+</body>
+</html>
