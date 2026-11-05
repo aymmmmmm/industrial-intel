@@ -352,3 +352,38 @@ def test_arxiv_search_titles_and_rss_replacement_dates():
     # A mismatched GUID must not substitute a different paper URL.
     rows = c.extract_entries(raw.replace(b"2503.01036v3", b"2410.12345v2"), cfg, "https://rss.arxiv.org/rss/cs.LG")
     assert rows[0]["url"] == "https://arxiv.org/abs/2503.01036"
+
+
+@pytest.mark.parametrize("task_status", ["queued", "processing", "succeeded", "failed"])
+def test_import_retry_resumes_failed_item_without_reimport(pipeline, monkeypatch, task_status):
+    _, sessions, _, _ = pipeline
+    item_id = discover(pipeline, monkeypatch)[0]
+    import_items(pipeline, monkeypatch)
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        item.status, item.reason = "failed", "公共 DNS 查询失败"
+        task = db.get(ImportTask, item.import_id)
+        task.status = task_status
+        task_id = task.id
+        db.commit()
+    monkeypatch.setattr(settings, "generation_enabled", False)
+    dispatched = []
+    monkeypatch.setattr(worker, "dispatch", lambda value: dispatched.append(value))
+    cw.reconcile()
+    cw.reconcile()
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        assert db.scalar(select(func.count()).select_from(ImportTask)) == 1
+        assert item.import_id == task_id
+        assert item.generation_id is None
+        assert db.scalar(select(func.count()).select_from(GenerationTask)) == 0
+        expected_status = {
+            "queued": "importing",
+            "processing": "importing",
+            "succeeded": "ready",
+            "failed": "failed",
+        }
+        assert item.status == expected_status[task_status]
+        assert (task_id in dispatched) == (task_status == "queued")
+        if task_status == "failed":
+            assert item.reason == "公共 DNS 查询失败"

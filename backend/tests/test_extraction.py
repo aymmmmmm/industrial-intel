@@ -123,7 +123,7 @@ def test_leaf_div_article_body_and_publication_date():
     assert result["published_date"].isoformat() == "2026-10-19"
     assert len(result["blocks"]) == 2
     assert "When new orders" in result["blocks"][0]["text"]
-    assert result["parser_version"] == "v4"
+    assert result["parser_version"] == "v5"
 
 
 def test_pdf_explicit_publication_date():
@@ -169,3 +169,27 @@ def test_arxiv_abstract_scope_and_original_date():
     assert any("摘要" in w for w in result["warnings"])
     with pytest.raises(ImportFailure, match="缺少摘要"):
         parse_document(raw.replace(b'class="abstract"', b'class="missing"'), "text/html")
+
+
+def test_related_article_card_outside_main_is_not_the_original_body():
+    html = b"""<html><head><title>Industrial platform release</title></head><body>
+    <article><p>Another product's teaser must not become this page's original.</p></article>
+    <main><p>This release adds reusable asset models and topic mappings for plant data.</p>
+    <p>Existing instances require explicit upgrade before applying the new model.</p></main>
+    </body></html>"""
+    from app.extraction import parse_document
+    parsed = parse_document(html, "text/html")
+    body = " ".join(b["text"] for b in parsed["blocks"])
+    assert "asset models" in body and "explicit upgrade" in body
+    assert "teaser" not in body
+    assert parsed["parser_version"] == "v5"
+
+
+def test_article_inside_main_remains_the_body():
+    html = b"""<html><body><main><p>Directory explanation should not enter the article.</p>
+    <article><p>The actual industrial article contains a concrete description of its new capabilities.</p></article>
+    </main></body></html>"""
+    from app.extraction import parse_document
+    body = " ".join(b["text"] for b in parse_document(html, "text/html")["blocks"])
+    assert "actual industrial article" in body
+    assert "Directory explanation" not in body

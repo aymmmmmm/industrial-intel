@@ -92,6 +92,15 @@ def reconcile():
                     ),
                     and_(
                         CollectionItem.status == "failed",
+                        CollectionItem.generation_id.is_(None),
+                        CollectionItem.import_id.in_(
+                            select(ImportTask.id).where(
+                                ImportTask.status.in_(["queued", "processing", "succeeded"])
+                            )
+                        ),
+                    ),
+                    and_(
+                        CollectionItem.status == "failed",
                         CollectionItem.generation_id.in_(
                             select(GenerationTask.id).where(
                                 GenerationTask.status.in_(["queued", "processing", "succeeded"])
@@ -115,8 +124,10 @@ def reconcile():
                 if count >= plan.config["max_imports"]:
                     continue
                 counts[plan.id] += 1
-            if item.status == "failed" and item.generation_id:
-                item.status, item.reason = "generating", None
+            if item.status == "failed":
+                # A manually retried task resumes its item without another download or model call.
+                item.status = "generating" if item.generation_id else "importing"
+                item.reason = None
             try:
                 with db.begin_nested():
                     new_imports, new_generations = collection.advance_item(db, item, plan, member)

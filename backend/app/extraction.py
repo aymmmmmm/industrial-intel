@@ -15,7 +15,7 @@ from pypdf import PdfReader
 from .config import settings
 
 
-PARSER_VERSION = "v4"
+PARSER_VERSION = "v5"
 
 
 class ImportFailure(ValueError):
@@ -271,7 +271,9 @@ def parse_document(raw: bytes, media: str) -> dict:
                     pass
         for node in soup.select("script,style,nav,header,footer,aside,noscript,form"):
             node.decompose()
-        root = soup.find("article") or soup.find("main") or soup.body or soup
+        main = soup.find("main")
+        # Related-article cards outside main must not replace the page's actual body.
+        root = (main.find("article") or main) if main else (soup.find("article") or soup.body or soup)
         tags = ["h1", "h2", "h3", "p", "li", "table", "div"]
         if arxiv_abstract:
             root = soup.select_one("blockquote.abstract")
