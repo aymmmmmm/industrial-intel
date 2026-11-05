@@ -177,6 +177,7 @@ def test_invalid_segment_quote_never_synthesizes(tmp_path):
     with pytest.raises(GenerationFailure, match="分段证据"):
         pg.run_pipeline(make_task(task_source()), tmp_path, provider)
     assert calls == ["section-1"] and not (tmp_path / "response.json").exists()
+    assert json.loads((tmp_path / "progress.json").read_text())["api_calls"] == 1
 
 
 @pytest.mark.parametrize(
@@ -279,3 +280,48 @@ def test_pdf_typography_alignment_keeps_exact_original_and_numbers():
     )
     align_evidence(changed, blocks)
     assert changed.quote not in blocks["p1"]["text"]
+
+
+def test_manual_segment_retry_feedback_preserves_completed_sections(tmp_path):
+    task = make_task(task_source())
+    one, two = tmp_path / "1", tmp_path / "2"
+    one.mkdir()
+    two.mkdir()
+    calls = []
+
+    def provider(directory, *args):
+        stage = directory.parent.name
+        calls.append((directory.parent.parent.name, stage))
+        if stage == "synthesis":
+            return {"final": True}, {}
+        prompt = (directory / "prompt.txt").read_text()
+        source = json.loads(prompt[prompt.index('{\n  "title"') :])
+        block = source["blocks"][0]
+        invalid = directory.parent.parent.name == "1" and stage == "section-2"
+        if directory.parent.parent.name == "2" and stage == "section-2":
+            assert "<rejected_excerpts>" in prompt and "不得补写" in prompt
+        raw = {
+            "overview": "本段证据",
+            "evidence": [
+                {
+                    "key": "e1",
+                    "block_id": block["id"],
+                    "quote": "invented label | 0.91" if invalid else block["text"][:25],
+                    "claim": "本段报告的事实",
+                    "conditions": "",
+                }
+            ],
+            "limitations": [],
+        }
+        (directory / "response.json").write_text(json.dumps(raw))
+        return raw, {}
+
+    with pytest.raises(GenerationFailure, match="分段证据"):
+        pg.run_pipeline(task, one, provider)
+    raw, _ = pg.run_pipeline(task, two, provider)
+    assert raw == {"final": True}
+    assert ("2", "section-1") not in calls
+    assert calls.count(("2", "section-2")) == 1
+    coverage = json.loads((two / "coverage.json").read_text())["sections"]
+    assert coverage[0]["reused"] is True
+    assert len(coverage) == len(pg.split_source(task.source_snapshot))
