@@ -32,6 +32,9 @@ def test_limit_revision_and_manual_batch_idempotency(pipeline, monkeypatch):  # 
         waiting = db.scalar(select(CollectionItem).where(CollectionItem.status == "budget_wait"))
         waiting_id = waiting.id
     body = {"request_key": "manual-batch-001", "item_ids": [waiting_id]}
+    assert client.post(
+        "/api/admin/collection/batch", json={**body, "request_key": "x" * 37}
+    ).status_code == 422
     one = client.post("/api/admin/collection/batch", json=body)
     assert one.status_code == 202 and one.json()["items"][0]["status"] == "generating"
     assert client.post("/api/admin/collection/batch", json=body).json()["reused"] is True

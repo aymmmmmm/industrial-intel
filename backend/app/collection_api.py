@@ -186,7 +186,7 @@ class LimitInput(StrictModel):
 
 
 class BatchInput(StrictModel):
-    request_key: str = Field(min_length=8, max_length=80)
+    request_key: str = Field(min_length=8, max_length=36)
     item_ids: list[str] = Field(min_length=1, max_length=20)
 
 
