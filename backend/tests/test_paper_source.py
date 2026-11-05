@@ -167,7 +167,7 @@ def test_phm_public_pdf_fulltext_and_metadata():
         url, (meta, "text/html", url), lambda u: (stream.getvalue(), "application/pdf", u)
     )
     assert resolved == pdf_url and paper_identity(resolved) == url
-    assert parsed["parser_version"] == "phm-fulltext-v1" and parsed["published_date"] == date(2026, 9, 11)
+    assert parsed["parser_version"] == "phm-fulltext-v2" and parsed["published_date"] == date(2026, 9, 11)
     version = SimpleNamespace(id="doc", final_url=pdf_url, **parsed)
     data = GenerationInput(
         document_version_id="doc",

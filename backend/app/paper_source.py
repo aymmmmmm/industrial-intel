@@ -174,10 +174,10 @@ def resolve_journal(url, initial, fetch):
     )
     if kind != "application/pdf" or paper_identity(resolved) != canonical:
         raise ImportFailure("期刊全文 PDF 与请求论文不对应")
-    parsed = parse_document(body, kind)
+    parsed = parse_document(body, kind, pdf_reading_order=True)
     if sum(len(b["text"]) for b in parsed["blocks"]) < 1000:
         raise ImportFailure("期刊全文可识别正文不足，请人工核对")
-    parsed["parser_version"] = "phm-fulltext-v1"
+    parsed["parser_version"] = "phm-fulltext-v2"
     parsed["title"] = meta("citation_title") or parsed["title"]
     try:
         parsed["published_date"] = date.fromisoformat(meta("citation_date").replace("/", "-"))

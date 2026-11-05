@@ -212,13 +212,20 @@ def test_postgres_same_batch_submitted_concurrently(pipeline, monkeypatch):  # n
     from concurrent.futures import ThreadPoolExecutor
     import threading
     from app.collection_api import BatchInput, batch_generate
+    from app import collection_api
     from app.models import Member
 
     _, sessions, members, _ = pipeline
     if sessions.kw["bind"].dialect.name != "postgresql":
         pytest.skip("Requires PostgreSQL conflict and row locks")
+    monkeypatch.setattr(collection_api, "dispatch_run", lambda _: True)
     ids = discover(pipeline, monkeypatch)
     import_items(pipeline, monkeypatch)
+    from app import collection_worker
+
+    monkeypatch.setattr(settings, "generation_enabled", False)
+    collection_worker.reconcile()
+    monkeypatch.setattr(settings, "generation_enabled", True)
     barrier = threading.Barrier(2)
     body = BatchInput(request_key="concurrent-batch-01", item_ids=ids)
 
@@ -232,6 +239,7 @@ def test_postgres_same_batch_submitted_concurrently(pipeline, monkeypatch):  # n
         futures = [pool.submit(submit) for _ in range(2)]
         results = [future.result(timeout=15) for future in futures]
     assert sorted(r["reused"] for r in results) == [False, True]
+    assert all(r["items"][0]["status"] == "generating" for r in results)
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(GenerationTask)) == 1
 
@@ -255,3 +263,19 @@ def test_length_retry_success_retains_both_call_usages(tmp_path, monkeypatch):
     raw, used = pg.run_pipeline(task, tmp_path, deepseek_provider.run_deepseek)
     assert raw == {"ok": True} and used["output_tokens"] == 32868
     assert calls == [32768, 65536]
+
+
+def test_pdf_typography_alignment_keeps_exact_original_and_numbers():
+    from app.generation import GeneratedEvidence, align_evidence
+
+    blocks = {"p1": {"text": "The classiﬁca-\ntion accuracy is 0.81 in the experiment."}}
+    evidence = GeneratedEvidence(
+        key="e1", block_id="p1", quote="The classification accuracy is 0.81", claim="x", conditions=""
+    )
+    align_evidence(evidence, blocks)
+    assert evidence.quote == "The classiﬁca-\ntion accuracy is 0.81"
+    changed = GeneratedEvidence(
+        key="e1", block_id="p1", quote="The classification accuracy is 0.91", claim="x", conditions=""
+    )
+    align_evidence(changed, blocks)
+    assert changed.quote not in blocks["p1"]["text"]

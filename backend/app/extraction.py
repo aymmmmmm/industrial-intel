@@ -156,7 +156,7 @@ def download(url: str, *, allow_feed: bool = False, allow_json: bool = False) ->
     raise ImportFailure("来源重定向次数过多")
 
 
-def parse_document(raw: bytes, media: str) -> dict:
+def parse_document(raw: bytes, media: str, *, pdf_reading_order=False) -> dict:
     warnings = []
     published = None
     blocks = []
@@ -171,7 +171,8 @@ def parse_document(raw: bytes, media: str) -> dict:
             contents = page.get_contents()
             if contents is not None and len(contents.get_data()) > 10_000_000:
                 raise ImportFailure(f"PDF 第 {index + 1} 页内容过大，需人工处理")
-            text = (page.extract_text(extraction_mode="layout") or "").strip()
+            mode = "plain" if pdf_reading_order else "layout"
+            text = (page.extract_text(extraction_mode=mode) or "").strip()
             if text:
                 blocks.append(
                     {

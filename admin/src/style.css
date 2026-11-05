@@ -927,3 +927,17 @@ th {
 .review-columns > div { min-width:0; }
 .review-source { max-height:600px; overflow:auto; }
 @media(max-width:900px) { .review-columns { grid-template-columns:1fr; } }
+
+.collection-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  margin-bottom: 8px;
+}
+.collection-select input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+}

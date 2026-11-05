@@ -119,7 +119,7 @@ def source_snapshot(version, data):
         urlsplit(version.final_url).hostname == "papers.phmsociety.org" and "/article/" in version.final_url
     )
     is_paper = is_arxiv or is_journal
-    if is_paper and version.parser_version not in {FULLTEXT_VERSION, "phm-fulltext-v1"}:
+    if is_paper and version.parser_version not in {FULLTEXT_VERSION, "phm-fulltext-v1", "phm-fulltext-v2"}:
         raise GenerationFailure(
             "fulltext_required", "该论文仍为旧版摘要或未验证全文，请重新导入论文链接后生成"
         )
@@ -230,6 +230,25 @@ def prepare_run(task) -> Path:
     return run_dir
 
 
+def normalized_pdf_span(text):
+    """Map typographic ligatures and line-wrap hyphens back to the exact original span."""
+    ligatures = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"}
+    out, offsets = [], []
+    i = 0
+    while i < len(text):
+        if text[i] == "-" and i and text[i - 1].isalpha():
+            wrap = re.match(r"-\s*\n\s*(?=[a-z])", text[i:])
+            if wrap:
+                i += wrap.end()
+                continue
+        value = " " if text[i].isspace() else ligatures.get(text[i], text[i])
+        if value != " " or not out or out[-1] != " ":
+            out.extend(value)
+            offsets.extend([i] * len(value))
+        i += 1
+    return "".join(out), offsets
+
+
 def align_evidence(evidence, blocks):
     """Restore an exact source span; never paraphrase or fuzzy-match a quotation."""
     block = blocks.get(evidence.block_id)
@@ -251,6 +270,20 @@ def align_evidence(evidence, blocks):
     ]
     if len(matches) == 1:
         evidence.block_id, evidence.quote = matches[0]
+        return
+    needle, _ = normalized_pdf_span(evidence.quote)
+    needle = needle.strip()
+    if not needle:
+        return
+    restored = []
+    for key, candidate in blocks.items():
+        normalized, offsets = normalized_pdf_span(candidate["text"])
+        start = normalized.find(needle)
+        if start >= 0 and normalized.find(needle, start + 1) < 0:
+            span = candidate["text"][offsets[start] : offsets[start + len(needle) - 1] + 1]
+            restored.append((key, span))
+    if len(restored) == 1:
+        evidence.block_id, evidence.quote = restored[0]
 
 
 def validate_result(raw, source):

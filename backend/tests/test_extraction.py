@@ -160,7 +160,7 @@ def test_generic_resource_created_date_is_not_publication_date():
 
 
 def test_arxiv_abstract_scope_and_original_date():
-    raw = b'''<html><head><title>[2611.02802] Old title</title><meta name="citation_arxiv_id" content="2611.02802"><meta name="citation_title" content="Controlled time series"><meta name="citation_date" content="2026/11/02"><meta name="citation_online_date" content="2026/11/03"></head><body><p>Unrelated donation navigation text</p><blockquote class="abstract"><span>Abstract:</span> Synthetic sequences are evaluated across five frequencies against classical forecasting methods.</blockquote><p>Submitted on 2 November 2026; revised 3 November 2026</p></body></html>'''
+    raw = b"""<html><head><title>[2611.02802] Old title</title><meta name="citation_arxiv_id" content="2611.02802"><meta name="citation_title" content="Controlled time series"><meta name="citation_date" content="2026/11/02"><meta name="citation_online_date" content="2026/11/03"></head><body><p>Unrelated donation navigation text</p><blockquote class="abstract"><span>Abstract:</span> Synthetic sequences are evaluated across five frequencies against classical forecasting methods.</blockquote><p>Submitted on 2 November 2026; revised 3 November 2026</p></body></html>"""
     result = parse_document(raw, "text/html")
     assert result["published_date"].isoformat() == "2026-11-02"
     assert result["title"] == "Controlled time series"
@@ -178,6 +178,7 @@ def test_related_article_card_outside_main_is_not_the_original_body():
     <p>Existing instances require explicit upgrade before applying the new model.</p></main>
     </body></html>"""
     from app.extraction import parse_document
+
     parsed = parse_document(html, "text/html")
     body = " ".join(b["text"] for b in parsed["blocks"])
     assert "asset models" in body and "explicit upgrade" in body
@@ -190,6 +191,20 @@ def test_article_inside_main_remains_the_body():
     <article><p>The actual industrial article contains a concrete description of its new capabilities.</p></article>
     </main></body></html>"""
     from app.extraction import parse_document
+
     body = " ".join(b["text"] for b in parse_document(html, "text/html")["blocks"])
     assert "actual industrial article" in body
     assert "Directory explanation" not in body
+
+
+def test_pdf_reading_order_does_not_interleave_two_columns():
+    stream = BytesIO()
+    pdf = canvas.Canvas(stream)
+    pdf.drawString(40, 740, "Left column begins the reported method.")
+    pdf.drawString(40, 720, "Left column continues with its experiment.")
+    pdf.drawString(330, 740, "Right column begins the limitations.")
+    pdf.drawString(330, 720, "Right column continues with the appendix.")
+    pdf.save()
+    parsed = parse_document(stream.getvalue(), "application/pdf", pdf_reading_order=True)
+    text = parsed["blocks"][0]["text"]
+    assert text.index("Left column continues") < text.index("Right column begins")

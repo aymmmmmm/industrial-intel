@@ -330,7 +330,7 @@ export function CollectionPanel({
                   (i.status === "failed" && i.generation_id) ||
                   (i.status === "needs_review" &&
                     i.reason?.startsWith("原文超过本批生成长度上限"))) && (
-                  <label>
+                  <label className="collection-select">
                     <input
                       type="checkbox"
                       aria-label={`选择 ${i.title}`}
