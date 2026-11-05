@@ -357,6 +357,10 @@ print(json.dumps({{'healthy':healthy,'disk':round(u.used/(u.used+u.free)*100,1),
             continue
         if at < cutoff:
             saved.unlink()
+    # Reuse this monitor cycle for release observation; do not start a second scheduler.
+    from runtime_audit import write_report
+
+    write_report(report)
     print(
         json.dumps(
             {

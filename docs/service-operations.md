@@ -1,6 +1,6 @@
 # 服务托管、备份和手机接入准备
 
-更新日期：2026 年 11 月 4 日。服务、域名解析和 HTTPS 证书已配置，0.1.3 开发预览版已上传。域名首次备案当前处于腾讯云审核中，公网访问仍受阻断；云端内部接口正常不能替代手机访问验收。
+更新日期：2026 年 11 月 5 日。服务、域名解析和 HTTPS 证书已配置，0.1.5 开发预览版已上传。域名首次备案当前处于腾讯云审核中，公网访问仍受阻断；云端内部接口正常不能替代手机访问验收。
 
 ## 当前部署
 
@@ -112,3 +112,13 @@ backend/.venv/bin/python scripts/verify-backup.py data/backups/实际备份目�
 4. 更新微信发布资料中的真机结果，核对小程序自身备案和实际服务类目后再安排提交审核。
 
 本轮实施和连续观察起点见[备案等待期间实施方案与结果](filing-wait-work.md)。
+
+## 持续验收与代码升级
+
+现有分钟监测同时生成 `data/operations/readiness.json`，汇总真实自动日报/周报、重复链接跳过数、采集条目状态和小时记录覆盖；未发生的周报、无材料的空期次和内容生成成功分别表示。连续七天记录要求最近监测不超过三分钟、观察跨度至少七天且小时快照无超过两小时的缺口；服务异常仍在 attention 中单独列出，记录完整不等于服务健康或手机可用。
+
+```bash
+backend/.venv/bin/python scripts/runtime_audit.py --output artifacts/release-readiness/runtime.json
+```
+
+[代码升级与回退](release/upgrade-and-rollback.md)复用现有备份，隔离验证不会修改正式数据库。[发布检查表](release/acceptance-checklist.md)分别记录代码检查、模拟器和实际手机验收。

@@ -170,3 +170,9 @@ npm run test:e2e
 仓库保存后台、小程序、接口、数据库迁移、依赖锁定文件、部署脚本、配置示例、编辑技能和开发文档。环境变量、服务密钥、成员凭据、数据库、原文文件、生成记录、备份和构建产物保存在本机排除目录，不随 Git 提交。
 
 文档中指向 `data/` 或 `artifacts/` 的链接是本地验证记录；新克隆的仓库不含这些文件。新环境应按配置示例设置自己的凭据并初始化数据库，不能依靠克隆代码恢复线上文章或账号。
+
+## 自动检查与发布准备
+
+GitHub 的 Project checks 工作流在 main、codex 分支推送和合并请求时运行，也可手动触发。检查后台静态规则及隔离测试、PostgreSQL 迁移和并发行为、后台构建、小程序类型与组件交互；只读仓库权限，不使用模型或微信密钥，不自动部署。
+
+[本批方案](docs/release-readiness-plan-20261105.md) · [升级与回退](docs/release/upgrade-and-rollback.md) · [发布检查表](docs/release/acceptance-checklist.md) · [版本说明](docs/release/version-notes.md)。GitHub 构建产物保留七天，测试报告与实际手机验收分别记录。

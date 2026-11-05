@@ -9,6 +9,7 @@ from .db import get_db
 from .models import (
     Member,
     CollectionRun,
+    CollectionItem,
     DigestTask,
     DigestIssue,
     DigestSchedule,
@@ -59,6 +60,13 @@ def observation(db):
         "window_start": start.isoformat(),
         "first_recorded_collection": earliest.isoformat() if earliest else None,
         "collection": counts(CollectionRun, CollectionRun.created_at),
+        "collection_links_discovered": db.scalar(
+            select(func.coalesce(func.sum(CollectionRun.discovered), 0)).where(CollectionRun.created_at >= start)
+        ),
+        "duplicate_links_skipped": db.scalar(
+            select(func.coalesce(func.sum(CollectionRun.duplicates), 0)).where(CollectionRun.created_at >= start)
+        ),
+        "collected_items": counts(CollectionItem, CollectionItem.created_at),
         "notifications": counts(Notification, Notification.created_at),
         "discovery": dict(
             db.execute(select(DiscoverySearch.status, func.count()).group_by(DiscoverySearch.status)).all()
