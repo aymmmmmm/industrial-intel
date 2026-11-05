@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     codex_model: str = "gpt-6.1-sol"
     codex_reasoning_effort: Literal["low", "medium"] = "medium"
     codex_timeout_seconds: int = Field(default=600, ge=30, le=1800)
+    paper_output_tokens: int = Field(default=32768, ge=16384, le=65536)
+    generation_retry_max_tokens: int = Field(default=65536, ge=16384, le=65536)
+    paper_section_chars: int = Field(default=60000, ge=10000, le=80000)
+    paper_max_sections: int = Field(default=10, ge=2, le=12)
     generation_max_source_chars: int = Field(default=240000, ge=1000, le=300000)
     collection_enabled: bool = False
     collection_daily_generation_limit: int = Field(default=6, ge=1, le=100)

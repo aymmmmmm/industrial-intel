@@ -163,15 +163,18 @@ def dispatch_generation(task_id: str) -> bool:
 
 def run_generation(task, run_dir):
     if task.provider == "deepseek":
-        return run_deepseek(
-            run_dir,
-            task.model,
-            task.reasoning_effort,
-            settings.deepseek_timeout_seconds,
-            settings.deepseek_api_key_file,
-            settings.deepseek_max_tokens,
-        )
+        from .paper_generation import run_pipeline
+
+        return run_pipeline(task, run_dir, run_deepseek)
     if task.provider == "codex":
+        if task.source_snapshot.get("processing", {}).get("mode") == "sections":
+            from .paper_generation import run_pipeline
+
+            def invoke_codex(directory, model, effort, timeout, *_):
+                (directory / "workspace").mkdir(exist_ok=True)
+                return run_codex(settings.codex_binary, directory, model, effort, timeout)
+
+            return run_pipeline(task, run_dir, invoke_codex)
         return run_codex(
             settings.codex_binary, run_dir, task.model, task.reasoning_effort, settings.codex_timeout_seconds
         )

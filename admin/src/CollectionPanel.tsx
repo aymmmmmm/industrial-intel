@@ -38,6 +38,15 @@ type Item = {
   document_version_id: string | null;
 };
 type Page<T> = { items: T[]; total: number };
+type Limits = {
+  revision: number;
+  daily_generation_limit: number;
+  day: string;
+  reserved: number;
+};
+type BatchResult = {
+  items: { id: string; status: string; reason: string | null }[];
+};
 type Plans = {
   enabled: boolean;
   daily_generation_limit: number;
@@ -54,7 +63,7 @@ const labels: Record<string, string> = {
   discovered: "等待读取",
   importing: "读取原文",
   ready: "等待生成",
-  budget_wait: "等待每日额度",
+  budget_wait: "达到应用每日上限",
   generating: "生成中",
   draft: "待审核草稿",
   skipped: "已跳过",
@@ -76,6 +85,11 @@ export function CollectionPanel({
   onOpenDocument: (id: string) => void;
   onOpenArticle: (id: string) => void;
 }) {
+  const [limits, setLimits] = useState<Limits | null>(null);
+  const [limitInput, setLimitInput] = useState(6);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [batchKey, setBatchKey] = useState(() => crypto.randomUUID());
+  const [batchResult, setBatchResult] = useState<BatchResult | null>(null);
   const [plans, setPlans] = useState<Plans | null>(null);
   const [runs, setRuns] = useState<Run[]>([]);
   const [items, setItems] = useState<Page<Item>>({ items: [], total: 0 });
@@ -85,13 +99,16 @@ export function CollectionPanel({
   const [busy, setBusy] = useState(false);
   async function load() {
     const filter = selected ? `&plan_id=${selected}` : "";
-    const [p, r, i] = await Promise.all([
+    const [p, r, i, limits] = await Promise.all([
       api<Plans>("/admin/collection/plans"),
       api<Page<Run>>(`/admin/collection/runs?limit=10${filter}`),
       api<Page<Item>>(
         `/admin/collection/items?limit=20&offset=${offset}${filter}`,
       ),
+      api<Limits>("/admin/collection/settings"),
     ]);
+    setLimits(limits);
+    setLimitInput(limits.daily_generation_limit);
     setPlans(p);
     setRuns(r.items);
     setItems(i);
@@ -130,6 +147,43 @@ export function CollectionPanel({
           自动生成每天最多 {plans.daily_generation_limit} 篇 · 北京时间 ·{" "}
           {plans.model} / {plans.reasoning_effort}
         </p>
+      )}
+      {limits && (
+        <section className="card" aria-label="生成上限">
+          <h2>自动生成上限</h2>
+          <p>
+            {limits.day} 已预留 {limits.reserved}{" "}
+            篇；修改后对尚未开始的自动任务生效，已有任务继续执行。
+          </p>
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act(() =>
+                api("/admin/collection/settings", {
+                  method: "PUT",
+                  body: JSON.stringify({
+                    expected_revision: limits.revision,
+                    daily_generation_limit: limitInput,
+                  }),
+                }),
+              );
+            }}
+          >
+            <label>
+              每天最多生成篇数
+              <input
+                type="number"
+                min={1}
+                max={100}
+                required
+                value={limitInput}
+                onChange={(e) => setLimitInput(Number(e.target.value))}
+              />
+            </label>
+            <button disabled={busy}>保存上限</button>
+          </form>
+        </section>
       )}
       <div className="card">
         <h2>采集栏目</h2>
@@ -187,6 +241,8 @@ export function CollectionPanel({
             value={selected}
             onChange={(e) => {
               setSelected(e.target.value);
+              setPicked([]);
+              setBatchKey(crypto.randomUUID());
               setOffset(0);
             }}
           >
@@ -232,9 +288,68 @@ export function CollectionPanel({
       </div>
       <div className="card">
         <h2>候选内容 · {items.total}</h2>
+        <p>
+          手动处理所选内容会调用模型，不占自动采集的每日篇数，也不修改长期上限；结果保存为待审核草稿。
+        </p>
+        <div className="row">
+          <button
+            disabled={busy || !picked.length}
+            onClick={() =>
+              act(async () => {
+                const result = await post<BatchResult>(
+                  "/admin/collection/batch",
+                  { request_key: batchKey, item_ids: picked },
+                );
+                setBatchResult(result);
+                setPicked([]);
+                setBatchKey(crypto.randomUUID());
+              })
+            }
+          >
+            生成所选 {picked.length} 篇
+          </button>
+          <span>每批最多 20 篇</span>
+        </div>
+        {batchResult && (
+          <ul role="status">
+            {batchResult.items.map((r) => (
+              <li key={r.id}>
+                {items.items.find((i) => i.id === r.id)?.title || r.id}：
+                {labels[r.status] ||
+                  (r.status === "rejected" ? "未处理" : r.status)}
+                {r.reason ? `，${r.reason}` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
         {items.items.map((i) => (
           <div className="collection-candidate" key={i.id} data-item-id={i.id}>
             <div>
+              {i.document_version_id &&
+                (["ready", "budget_wait"].includes(i.status) ||
+                  (i.status === "failed" && i.generation_id) ||
+                  (i.status === "needs_review" &&
+                    i.reason?.startsWith("原文超过本批生成长度上限"))) && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择 ${i.title}`}
+                      checked={picked.includes(i.id)}
+                      disabled={
+                        busy || (!picked.includes(i.id) && picked.length >= 20)
+                      }
+                      onChange={(e) => {
+                        setPicked(
+                          e.target.checked
+                            ? [...picked, i.id]
+                            : picked.filter((id) => id !== i.id),
+                        );
+                        setBatchKey(crypto.randomUUID());
+                      }}
+                    />
+                    选择
+                  </label>
+                )}
               <a href={i.url} target="_blank" rel="noreferrer">
                 {i.title}
               </a>

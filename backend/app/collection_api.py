@@ -2,13 +2,28 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import collection
+from . import collection, worker
 from .auth import require_admin
 from .collection_worker import dispatch_run
 from .config import settings
 from .content import audit
 from .db import get_db
-from .models import CollectionItem, CollectionPlan, CollectionRun, GenerationTask, ImportTask, Member, now
+from .models import (
+    CollectionItem,
+    CollectionPlan,
+    CollectionRun,
+    CollectionBudget,
+    CollectionSettings,
+    CollectionBatch,
+    GenerationTask,
+    ImportTask,
+    Member,
+    now,
+)
+from .schemas import StrictModel
+from .codex_provider import GenerationFailure
+from pydantic import Field
+from zoneinfo import ZoneInfo
 
 router = APIRouter(prefix="/api/admin/collection")
 
@@ -17,7 +32,7 @@ router = APIRouter(prefix="/api/admin/collection")
 def list_plans(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
     return {
         "enabled": settings.collection_enabled,
-        "daily_generation_limit": settings.collection_daily_generation_limit,
+        "daily_generation_limit": collection.daily_limit(db),
         "model": settings.generation_model,
         "reasoning_effort": settings.generation_effort,
         "items": [
@@ -163,3 +178,149 @@ def retry_item(item_id: str, member: Member = Depends(require_admin), db: Sessio
     audit(db, member, "collection.retry", item.id)
     db.commit()
     return collection.item_data(item)
+
+
+class LimitInput(StrictModel):
+    expected_revision: int = Field(ge=0)
+    daily_generation_limit: int = Field(ge=1, le=100)
+
+
+class BatchInput(StrictModel):
+    request_key: str = Field(min_length=8, max_length=80)
+    item_ids: list[str] = Field(min_length=1, max_length=20)
+
+
+def insert_once(db, model, values):
+    if db.bind.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    return (
+        db.execute(insert(model).values(**values).on_conflict_do_nothing(index_elements=["id"])).rowcount == 1
+    )
+
+
+def limits_data(db):
+    record = db.get(CollectionSettings, "team")
+    day = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
+    budget = db.get(CollectionBudget, day)
+    return {
+        "revision": record.revision if record else 0,
+        "daily_generation_limit": collection.daily_limit(db),
+        "day": day.isoformat(),
+        "reserved": budget.reserved if budget else 0,
+    }
+
+
+@router.get("/settings")
+def get_limits(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    return limits_data(db)
+
+
+@router.put("/settings")
+def set_limits(data: LimitInput, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    created = insert_once(
+        db,
+        CollectionSettings,
+        {"id": "team", "daily_generation_limit": data.daily_generation_limit, "revision": 1},
+    )
+    record = db.scalar(select(CollectionSettings).where(CollectionSettings.id == "team").with_for_update())
+    if (0 if created else record.revision) != data.expected_revision:
+        raise HTTPException(409, "生成上限已被其他操作修改，请刷新后重试")
+    if not created:
+        record.daily_generation_limit = data.daily_generation_limit
+    audit(
+        db, member, "collection.limit_update", "team", {"daily_generation_limit": data.daily_generation_limit}
+    )
+    db.commit()
+    return limits_data(db)
+
+
+@router.post("/batch", status_code=202)
+def batch_generate(data: BatchInput, member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    if not settings.collection_enabled or not settings.generation_enabled:
+        raise HTTPException(409, "采集或模型生成已暂停")
+    ids = sorted(set(data.item_ids))
+    if len(ids) != len(data.item_ids):
+        raise HTTPException(422, "批次不能包含重复候选")
+    created = insert_once(
+        db,
+        CollectionBatch,
+        {
+            "id": data.request_key,
+            "requested_by": member.id,
+            "item_ids": ids,
+            "result": [],
+            "created_at": now(),
+        },
+    )
+    record = db.scalar(
+        select(CollectionBatch).where(CollectionBatch.id == data.request_key).with_for_update()
+    )
+    if not created:
+        if record.item_ids != ids or record.requested_by != member.id:
+            raise HTTPException(409, "批次编号已用于其他内容")
+        return {"items": record.result, "reused": True}
+    results, dispatch = [], set()
+    for ident in ids:
+        try:
+            with db.begin_nested():
+                item = db.scalar(select(CollectionItem).where(CollectionItem.id == ident).with_for_update())
+                if not item:
+                    raise GenerationFailure("missing", "候选不存在")
+                plan = db.get(CollectionPlan, item.plan_id)
+                if not plan.enabled or not collection.valid_owner(db, plan):
+                    raise GenerationFailure("paused", "来源或原提交管理员已停用")
+                if item.generation_id:
+                    task = db.scalar(
+                        select(GenerationTask)
+                        .where(GenerationTask.id == item.generation_id)
+                        .with_for_update()
+                    )
+                    if task.status == "failed":
+                        if task.attempts >= 3:
+                            raise GenerationFailure("retry_limit", "生成任务已达到三次启动上限")
+                        task.status, task.error, task.error_code = "queued", None, None
+                        task.started_at, task.finished_at, task.requested_by = None, None, member.id
+                    if task.status == "queued":
+                        dispatch.add(task.id)
+                    item.status, item.reason = ("draft" if task.status == "succeeded" else "generating"), None
+                else:
+                    imp = db.get(ImportTask, item.import_id) if item.import_id else None
+                    if (
+                        item.status not in {"ready", "budget_wait", "needs_review"}
+                        or not imp
+                        or imp.status != "succeeded"
+                    ):
+                        raise GenerationFailure("not_ready", "请先完成原文读取与选题复核")
+                    # Topic-review items are not silently approved by the batch action.
+                    if item.status == "needs_review" and not (item.reason or "").startswith(
+                        "原文超过本批生成长度上限"
+                    ):
+                        raise GenerationFailure("review_required", "请先核对待复核原因")
+                    item.status, item.reason = "ready", None
+                    _, tasks = collection.advance_item(db, item, plan, member, manual=True)
+                    dispatch.update(tasks)
+                item.updated_at = now()
+                results.append(
+                    {
+                        "id": ident,
+                        "status": item.status,
+                        "generation_id": item.generation_id,
+                        "reason": item.reason,
+                    }
+                )
+        except GenerationFailure as exc:
+            results.append({"id": ident, "status": "rejected", "reason": str(exc), "generation_id": None})
+    record.result = results
+    audit(
+        db,
+        member,
+        "collection.manual_batch",
+        data.request_key,
+        {"items": results, "automatic_limit_bypassed": True},
+    )
+    db.commit()
+    for task_id in dispatch:
+        worker.dispatch_generation(task_id)
+    return {"items": results, "reused": False}

@@ -44,6 +44,7 @@ def usage_data(value):
 def run_deepseek(run_dir: Path, model: str, effort: str, timeout: int, key_path: Path, max_tokens: int):
     started = time.monotonic()
     usage, actual_model, outcome, status = None, None, "failed", None
+    finish_reason = None
     try:
         key = read_key(key_path)
         schema = json.loads((run_dir / "schema.json").read_text())
@@ -102,7 +103,8 @@ def run_deepseek(run_dir: Path, model: str, effort: str, timeout: int, key_path:
             choice = choices[0]
             if not isinstance(choice, dict):
                 raise ValueError("choice type")
-            if choice.get("finish_reason") != "stop":
+            finish_reason = choice.get("finish_reason")
+            if finish_reason != "stop":
                 raise GenerationFailure("incomplete_response", "DeepSeek 未完整结束输出，结果未保存为草稿")
             message = choice["message"]
             if not isinstance(message, dict):
@@ -138,6 +140,8 @@ def run_deepseek(run_dir: Path, model: str, effort: str, timeout: int, key_path:
                     "reasoning_effort": effort,
                     "usage": usage,
                     "http_status": status,
+                    "finish_reason": finish_reason if isinstance(finish_reason, str) else None,
+                    "max_tokens": max_tokens,
                     "elapsed_seconds": round(time.monotonic() - started, 3),
                     "outcome": outcome,
                 },

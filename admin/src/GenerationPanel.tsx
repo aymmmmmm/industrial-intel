@@ -9,6 +9,12 @@ type GenerationTask = {
   model: string;
   reasoning_effort: string;
   attempts: number;
+  progress?: {
+    mode: string;
+    sections_total: number;
+    sections_complete: number;
+    api_calls: number;
+  } | null;
   article_id: string | null;
   error: string | null;
   prompt_hash: string;
@@ -91,6 +97,12 @@ export function GenerationPanel({
           <span className={`badge ${task.status}`}>{states[task.status]}</span>
         )}
       </div>
+      {task?.progress?.mode === "sections" && (
+        <p>
+          全文分段证据：已完成 {task.progress.sections_complete} /{" "}
+          {task.progress.sections_total} 段；全部完成后综合生成文章。
+        </p>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}

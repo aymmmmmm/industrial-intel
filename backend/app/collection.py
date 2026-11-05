@@ -301,6 +301,12 @@ def valid_owner(db, plan):
     return member if member and member.active and member.role == "admin" else None
 
 
+def daily_limit(db):
+    from .models import CollectionSettings
+    config = db.get(CollectionSettings, "team")
+    return config.daily_generation_limit if config else settings.collection_daily_generation_limit
+
+
 def reserve_generation(db):
     day = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
     budget = db.get(CollectionBudget, day)
@@ -313,7 +319,7 @@ def reserve_generation(db):
             update(CollectionBudget)
             .where(
                 CollectionBudget.day == day,
-                CollectionBudget.reserved < settings.collection_daily_generation_limit,
+                CollectionBudget.reserved < daily_limit(db),
             )
             .values(reserved=CollectionBudget.reserved + 1)
         ).rowcount
@@ -321,7 +327,7 @@ def reserve_generation(db):
     )
 
 
-def advance_item(db, item, plan, member):
+def advance_item(db, item, plan, member, *, manual=False):
     """Advance one item transactionally; return newly queued work for post-commit dispatch."""
     imports, generations = [], []
     if item.status == "discovered":
@@ -377,7 +383,7 @@ def advance_item(db, item, plan, member):
                     # Validate before reserving; a failure leaves no partial task or reservation.
                     generation.source_snapshot(version, data)
                     with db.begin_nested():
-                        if not reserve_generation(db):
+                        if not manual and not reserve_generation(db):
                             item.status, item.reason = (
                                 "budget_wait",
                                 "已达到今日自动生成上限，等待下一个北京时间日期",

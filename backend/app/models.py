@@ -363,3 +363,20 @@ class DiscoveryCandidate(Identity, Base):
     status: Mapped[str] = mapped_column(String(24), default="pending")
     original_url: Mapped[str | None] = mapped_column(Text)
     import_id: Mapped[str | None] = mapped_column(ForeignKey("import_tasks.id"))
+
+
+class CollectionSettings(Base):
+    __tablename__ = "collection_settings"
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    daily_generation_limit: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    __mapper_args__ = {"version_id_col": revision}
+
+
+class CollectionBatch(Base):
+    __tablename__ = "collection_batches"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    requested_by: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    item_ids: Mapped[list] = mapped_column(JSON)
+    result: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
