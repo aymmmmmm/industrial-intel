@@ -186,3 +186,36 @@ def test_phm_public_pdf_fulltext_and_metadata():
             (meta.replace(b"4735/2989", b"9999/2989"), "text/html", url),
             lambda u: pytest.fail("wrong PDF must not fetch"),
         )
+
+
+def test_arxiv_pdf_uses_reading_order_and_keeps_old_fulltext_compatible():
+    from app.paper_source import PDF_PARSER_VERSION
+
+    stream = BytesIO()
+    pdf = canvas.Canvas(stream)
+    # PDF content order is left column, then right; layout mode interleaves equal-height lines.
+    for x, label in [(40, "LEFT"), (320, "RIGHT")]:
+        for i in range(30):
+            pdf.drawString(x, 780 - i * 20, f"{label}-{i} evidence and experiment conditions.")
+    pdf.save()
+
+    def fetch(url):
+        if "/html/" in url:
+            raise ImportFailure("HTML unavailable")
+        return stream.getvalue(), "application/pdf", url
+
+    _, _, url, parsed = resolve_paper(URL, (ABS, "text/html", URL), fetch)
+    text = parsed["blocks"][0]["text"]
+    assert text.index("LEFT-29") < text.index("RIGHT-0")
+    assert parsed["parser_version"] == PDF_PARSER_VERSION
+    version = SimpleNamespace(id="doc", final_url=url, **parsed)
+    data = GenerationInput(
+        document_version_id="doc",
+        category="timeseries",
+        publisher="arXiv",
+        nature="preprint",
+        request_key="pdf-reading-order",
+    )
+    assert source_snapshot(version, data)["coverage"] == "fulltext"
+    version.parser_version = PARSER_VERSION
+    assert source_snapshot(version, data)["coverage"] == "fulltext"

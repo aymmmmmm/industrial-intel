@@ -12,6 +12,7 @@ ARXIV_ID = re.compile(
     r"^/(?:abs|html|pdf)/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)(?:\.pdf)?/?$"
 )
 PARSER_VERSION = "arxiv-fulltext-v1"
+PDF_PARSER_VERSION = "arxiv-fulltext-pdf-v2"
 
 
 def arxiv_id(url):
@@ -131,8 +132,8 @@ def resolve_paper(url, initial, fetch):
             else:
                 if kind != "application/pdf":
                     raise ImportFailure("全文 PDF 返回了其他格式")
-                parsed = parse_document(body, kind)
-                parsed["parser_version"] = PARSER_VERSION
+                parsed = parse_document(body, kind, pdf_reading_order=True)
+                parsed["parser_version"] = PDF_PARSER_VERSION
                 if sum(len(b["text"]) for b in parsed["blocks"]) < 1000:
                     raise ImportFailure("PDF 可识别正文不足，需人工核对")
                 parsed["warnings"].append("已获取 arXiv PDF 全文；预印本不代表已经同行评审。")

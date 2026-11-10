@@ -110,7 +110,7 @@ def serialize(value):
 
 
 def source_snapshot(version, data):
-    from .paper_source import arxiv_id, PARSER_VERSION as FULLTEXT_VERSION
+    from .paper_source import arxiv_id, PARSER_VERSION as FULLTEXT_VERSION, PDF_PARSER_VERSION
 
     from urllib.parse import urlsplit
 
@@ -119,7 +119,12 @@ def source_snapshot(version, data):
         urlsplit(version.final_url).hostname == "papers.phmsociety.org" and "/article/" in version.final_url
     )
     is_paper = is_arxiv or is_journal
-    if is_paper and version.parser_version not in {FULLTEXT_VERSION, "phm-fulltext-v1", "phm-fulltext-v2"}:
+    if is_paper and version.parser_version not in {
+        FULLTEXT_VERSION,
+        PDF_PARSER_VERSION,
+        "phm-fulltext-v1",
+        "phm-fulltext-v2",
+    }:
         raise GenerationFailure(
             "fulltext_required", "该论文仍为旧版摘要或未验证全文，请重新导入论文链接后生成"
         )

@@ -328,3 +328,57 @@ def test_manual_segment_retry_feedback_preserves_completed_sections(tmp_path):
     coverage = json.loads((two / "coverage.json").read_text())["sections"]
     assert coverage[0]["reused"] is True
     assert len(coverage) == len(pg.split_source(task.source_snapshot))
+
+
+@pytest.mark.parametrize("mode", ["direct", "sections"])
+def test_final_manual_retry_explains_rejected_quote_without_loosening_validation(tmp_path, mode):
+    from app import generation
+    from test_generation import output
+
+    source = task_source()
+    source["processing"]["mode"] = mode
+    source["blocks"] = [
+        {"id": f"b{i}", "text": f"Measured result {i} is 0.81 (test only)."} for i in range(3)
+    ]
+    task = make_task(source)
+    raw = output(source)
+    raw["content"].update(source_date=None, category="timeseries", publisher="arXiv")
+    raw["evidence"][0]["quote"] = "Measured result 0 is 0.91 (test only)."
+    first, second = tmp_path / "1", tmp_path / "2"
+    first.mkdir()
+    second.mkdir()
+    (first / "response.json").write_text(json.dumps(raw))
+    with pytest.raises(GenerationFailure, match="摘录"):
+        generation.validate_result(raw, source)
+    calls = []
+
+    def provider(directory, *args):
+        stage = directory.parent.name
+        calls.append(stage)
+        prompt = (directory / "prompt.txt").read_text()
+        if stage.startswith("section-"):
+            part = json.loads(prompt[prompt.index('{\n  "title"') :])
+            block = part["blocks"][0]
+            return {
+                "overview": "测试",
+                "evidence": [
+                    {
+                        "key": "e1",
+                        "block_id": block["id"],
+                        "quote": block["text"],
+                        "claim": "结果",
+                        "conditions": "",
+                    }
+                ],
+                "limitations": [],
+            }, {}
+        assert "<rejected_excerpts>" in prompt and "0.91" in prompt
+        assert '"block_id": "b1"' not in prompt.split("</rejected_excerpts>")[0]
+        # Still-invalid output remains invalid after the retry, rather than being repaired by code.
+        return raw, {}
+
+    result, _ = pg.run_pipeline(task, second, provider)
+    assert calls.count("article" if mode == "direct" else "synthesis") == 1
+    with pytest.raises(GenerationFailure, match="摘录"):
+        generation.validate_result(result, source)
+    assert json.loads((first / "response.json").read_text()) == raw
