@@ -19,8 +19,9 @@ type Candidate = {
   status: string;
   listed_date: string | null;
   import_id: string | null;
+  review_note: string;
 };
-type Data = { searches: Search[]; candidates: Candidate[] };
+type Data = { searches: Search[]; candidates: Candidate[]; total: number };
 export function DiscoveryPanel() {
   const [data, setData] = useState<Data | null>(null),
     [error, setError] = useState(""),
@@ -28,13 +29,20 @@ export function DiscoveryPanel() {
     [query, setQuery] = useState(""),
     [category, setCategory] = useState("platform"),
     [provider, setProvider] = useState("bing"),
+    [status, setStatus] = useState("pending"),
+    [offset, setOffset] = useState(0),
+    [notes, setNotes] = useState<Record<string, string>>({}),
     [links, setLinks] = useState<Record<string, string>>({});
   async function load() {
-    setData(await api<Data>("/admin/discovery"));
+    setData(
+      await api<Data>(
+        `/admin/discovery?status=${status}&offset=${offset}&limit=50`,
+      ),
+    );
   }
   useEffect(() => {
     void load().catch((e) => setError(e.message));
-  }, []);
+  }, [status, offset]);
   async function act(fn: () => Promise<unknown>) {
     setBusy(true);
     setError("");
@@ -168,7 +176,34 @@ export function DiscoveryPanel() {
         </table>
       </section>
       <section className="card">
-        <h2>候选来源</h2>
+        <h2>候选来源 · {data?.total ?? 0} 条</h2>
+        <div className="row">
+          <select
+            aria-label="候选处理状态"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="pending">待核对</option>
+            <option value="imported">已导入</option>
+            <option value="dismissed">已忽略</option>
+          </select>
+          <button
+            disabled={busy || offset === 0}
+            onClick={() => setOffset(Math.max(0, offset - 50))}
+          >
+            上一页
+          </button>
+          <span>第 {Math.floor(offset / 50) + 1} 页</span>
+          <button
+            disabled={busy || offset + 50 >= (data?.total || 0)}
+            onClick={() => setOffset(offset + 50)}
+          >
+            下一页
+          </button>
+        </div>
         {data?.candidates.map((c) => (
           <div className="source-row" key={c.id}>
             <div>
@@ -176,6 +211,7 @@ export function DiscoveryPanel() {
                 {c.title}
               </a>
               <small>{c.url}</small>
+              {c.review_note && <p>{c.review_note}</p>}
               {c.status === "pending" ? (
                 <>
                   <label>
@@ -192,12 +228,23 @@ export function DiscoveryPanel() {
                       }
                     />
                   </label>
+                  <label>
+                    核对结论
+                    <input
+                      maxLength={1000}
+                      value={notes[c.id] || ""}
+                      onChange={(e) =>
+                        setNotes({ ...notes, [c.id]: e.target.value })
+                      }
+                    />
+                  </label>
                   <button
                     disabled={busy}
                     onClick={() =>
                       void act(() =>
                         post(`/admin/discovery/candidates/${c.id}/review`, {
                           action: "import",
+                          note: notes[c.id] || "",
                           original_url:
                             links[c.id] ??
                             (new URL(c.url).hostname === "news.google.com"
@@ -210,11 +257,25 @@ export function DiscoveryPanel() {
                     确认原始链接并导入
                   </button>
                   <button
+                    disabled={busy || !(notes[c.id] || "").trim()}
+                    onClick={() =>
+                      void act(() =>
+                        post(`/admin/discovery/candidates/${c.id}/review`, {
+                          action: "defer",
+                          note: notes[c.id],
+                        }),
+                      )
+                    }
+                  >
+                    保存待核对结论
+                  </button>
+                  <button
                     disabled={busy}
                     onClick={() =>
                       void act(() =>
                         post(`/admin/discovery/candidates/${c.id}/review`, {
                           action: "dismiss",
+                          note: notes[c.id] || "",
                         }),
                       )
                     }

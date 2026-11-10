@@ -7,15 +7,15 @@ from datetime import timedelta
 from typing import Literal
 from urllib.parse import urlencode, parse_qs, urlsplit
 from xml.etree import ElementTree
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from .auth import require_admin
 from .content import audit
 from .db import get_db, SessionLocal
 from .extraction import canonical_url, download, ImportFailure
-from .models import DiscoverySearch, DiscoveryCandidate, ImportTask, Member, now
+from .models import DiscoverySearch, DiscoveryCandidate, ImportTask, Member, AuditEntry, now
 from .schemas import StrictModel, Category
 from .paper_source import paper_identity
 from .worker import celery, dispatch
@@ -38,8 +38,35 @@ class SearchInput(StrictModel):
 
 
 @router.get("")
-def overview(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+def overview(
+    status: Literal["pending", "imported", "dismissed"] | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    _member: Member = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    query = select(DiscoveryCandidate)
+    if status:
+        query = query.where(DiscoveryCandidate.status == status)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    candidates = list(
+        db.scalars(
+            query.order_by(DiscoveryCandidate.created_at.desc(), DiscoveryCandidate.id)
+            .limit(limit)
+            .offset(offset)
+        )
+    )
+    notes = {}
+    for entry in db.scalars(
+        select(AuditEntry)
+        .where(AuditEntry.action == "discovery.review", AuditEntry.target_id.in_([c.id for c in candidates]))
+        .order_by(AuditEntry.created_at)
+    ):
+        notes[entry.target_id] = entry.details.get("note", "")
     return {
+        "total": total,
+        "offset": offset,
+        "limit": limit,
         "searches": [
             {
                 k: getattr(s, k)
@@ -59,22 +86,23 @@ def overview(_member: Member = Depends(require_admin), db: Session = Depends(get
         ],
         "candidates": [
             {
-                k: getattr(c, k)
-                for k in (
-                    "id",
-                    "search_id",
-                    "url",
-                    "title",
-                    "listed_date",
-                    "status",
-                    "original_url",
-                    "import_id",
-                    "created_at",
-                )
+                "review_note": notes.get(c.id, ""),
+                **{
+                    k: getattr(c, k)
+                    for k in (
+                        "id",
+                        "search_id",
+                        "url",
+                        "title",
+                        "listed_date",
+                        "status",
+                        "original_url",
+                        "import_id",
+                        "created_at",
+                    )
+                },
             }
-            for c in db.scalars(
-                select(DiscoveryCandidate).order_by(DiscoveryCandidate.created_at.desc()).limit(100)
-            )
+            for c in candidates
         ],
     }
 
@@ -120,7 +148,8 @@ def check(search_id: str, member: Member = Depends(require_admin), db: Session =
 
 
 class Review(StrictModel):
-    action: Literal["import", "dismiss"]
+    action: Literal["import", "dismiss", "defer"]
+    note: str = Field(default="", max_length=1000)
     original_url: str = Field(default="", max_length=2048)
 
 
@@ -135,7 +164,7 @@ def review(
         return {"status": c.status, "import_id": c.import_id}
     if data.action == "dismiss":
         c.status = "dismissed"
-    else:
+    elif data.action == "import":
         if not data.original_url.strip():
             raise HTTPException(422, "请核对并填写厂商或论文原始链接")
         try:
@@ -149,7 +178,13 @@ def review(
         db.add(task)
         db.flush()
         c.status, c.original_url, c.import_id = "imported", url, task.id
-    audit(db, member, "discovery.review", c.id, {"action": data.action})
+    audit(
+        db,
+        member,
+        "discovery.review",
+        c.id,
+        {"action": data.action, "note": data.note, "original_url": c.original_url},
+    )
     db.commit()
     if c.import_id:
         dispatch(c.import_id)

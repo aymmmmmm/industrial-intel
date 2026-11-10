@@ -164,8 +164,14 @@ def extract_entries(raw, config, final_url):
                 continue
             heading = a.select_one("h1,h2,h3,h4")
             text = a.get_text(" ", strip=True)
+            published = text
+            if base.hostname == "www.taosdata.com":
+                card = a.find_parent(class_="gb-query-loop-item")
+                dates = card.select("time.published[datetime]") if card else []
+                if len(dates) == 1:
+                    published = dates[0].get("datetime", "")
             entries.append(
-                (a.get("href", ""), heading.get_text(" ", strip=True) if heading else text, text, text)
+                (a.get("href", ""), heading.get_text(" ", strip=True) if heading else text, published, text)
             )
         if not entries:
             raise ImportFailure("栏目中未找到配置的文章链接，需检查页面结构")
@@ -305,6 +311,7 @@ def valid_owner(db, plan):
 
 def daily_limit(db):
     from .models import CollectionSettings
+
     config = db.get(CollectionSettings, "team")
     return config.daily_generation_limit if config else settings.collection_daily_generation_limit
 

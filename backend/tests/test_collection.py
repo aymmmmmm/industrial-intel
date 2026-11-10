@@ -336,21 +336,28 @@ def test_configuration_change_preserves_discovered_snapshot(pipeline, monkeypatc
 
 def test_arxiv_search_titles_and_rss_replacement_dates():
     cfg = config()
-    cfg.update(adapter="html", allowed_path="/abs/", link_selector="li.arxiv-result p.list-title a",
-               keywords=["time-series"], category="timeseries")
-    raw = b'''<li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2611.02802">arXiv:2611.02802</a></p><p class="title">Controlled time - series forecasting</p><span class="abstract-full">Synthetic sequences</span><p>Submitted 3 November, 2026</p></li>'''
+    cfg.update(
+        adapter="html",
+        allowed_path="/abs/",
+        link_selector="li.arxiv-result p.list-title a",
+        keywords=["time-series"],
+        category="timeseries",
+    )
+    raw = b"""<li class="arxiv-result"><p class="list-title"><a href="https://arxiv.org/abs/2611.02802">arXiv:2611.02802</a></p><p class="title">Controlled time - series forecasting</p><span class="abstract-full">Synthetic sequences</span><p>Submitted 3 November, 2026</p></li>"""
     rows = c.extract_entries(raw, cfg, "https://arxiv.org/search/?query=time+series")
     assert len(rows) == 1 and rows[0]["relevant"]
     assert rows[0]["title"] == "Controlled time - series forecasting"
     assert rows[0]["listed_date"] is None
     cfg["adapter"] = "feed"
-    raw = b'''<rss><channel><item><title>Old time-series paper revised today</title><link>https://arxiv.org/abs/2503.01036</link><guid>oai:arXiv.org:2503.01036v3</guid><pubDate>Tue, 03 Nov 2026 08:00:00 GMT</pubDate></item><item><title>External</title><link>https://evil.example/abs/123</link></item></channel></rss>'''
+    raw = b"""<rss><channel><item><title>Old time-series paper revised today</title><link>https://arxiv.org/abs/2503.01036</link><guid>oai:arXiv.org:2503.01036v3</guid><pubDate>Tue, 03 Nov 2026 08:00:00 GMT</pubDate></item><item><title>External</title><link>https://evil.example/abs/123</link></item></channel></rss>"""
     rows = c.extract_entries(raw, cfg, "https://rss.arxiv.org/rss/cs.LG")
     assert len(rows) == 1
     assert rows[0]["url"] == "https://arxiv.org/abs/2503.01036v3"
     assert rows[0]["listed_date"] is None
     # A mismatched GUID must not substitute a different paper URL.
-    rows = c.extract_entries(raw.replace(b"2503.01036v3", b"2410.12345v2"), cfg, "https://rss.arxiv.org/rss/cs.LG")
+    rows = c.extract_entries(
+        raw.replace(b"2503.01036v3", b"2410.12345v2"), cfg, "https://rss.arxiv.org/rss/cs.LG"
+    )
     assert rows[0]["url"] == "https://arxiv.org/abs/2503.01036"
 
 
@@ -399,14 +406,20 @@ def test_matching_entries_are_selected_before_listing_limit(adapter):
         ("series-a", "Time series duplicate"),
     ]
     if adapter == "feed":
-        raw = ("<rss><channel>" + "".join(
-            f"<item><title>{title}</title><link>https://source.example/posts/{slug}</link></item>"
-            for slug, title in rows
-        ) + "</channel></rss>").encode()
+        raw = (
+            "<rss><channel>"
+            + "".join(
+                f"<item><title>{title}</title><link>https://source.example/posts/{slug}</link></item>"
+                for slug, title in rows
+            )
+            + "</channel></rss>"
+        ).encode()
     else:
-        raw = ("<article>" + "".join(
-            f'<a href="/posts/{slug}">{title}</a>' for slug, title in rows
-        ) + "</article>").encode()
+        raw = (
+            "<article>"
+            + "".join(f'<a href="/posts/{slug}">{title}</a>' for slug, title in rows)
+            + "</article>"
+        ).encode()
     cfg = config(keywords=["time series"], max_entries=2)
     cfg["adapter"] = adapter
     selected = c.extract_entries(raw, cfg, cfg["url"])
@@ -420,3 +433,26 @@ def test_matching_entries_are_selected_before_listing_limit(adapter):
     cfg["max_entries"] = 2
     selected = c.extract_entries(raw, cfg, cfg["url"])
     assert [r["url"].rsplit("/", 1)[-1] for r in selected] == ["general-a", "general-b"]
+
+
+def test_taos_listing_date_is_scoped_to_its_own_article_card():
+    from app.collection import extract_entries
+
+    config = {
+        "url": "https://www.taosdata.com/news",
+        "adapter": "html",
+        "link_selector": "h2 a",
+        "allowed_path": "/news/",
+        "keywords": ["工业"],
+        "category": "platform",
+        "publisher": "涛思数据",
+        "nature": "vendor",
+    }
+    raw = b"""<div class="gb-query-loop-item"><h2><a href="/news/1.html">Industrial data</a></h2>
+      <time class="published" datetime="2026-11-10T08:00:00+08:00"></time></div>
+      <div class="gb-query-loop-item"><h2><a href="/news/2.html">Another product</a></h2>
+      <time class="published" datetime="2025-01-01T08:00:00+08:00"></time></div>"""
+    entries = extract_entries(raw, config, config["url"])
+    assert str(entries[0]["listed_date"]) == "2026-11-10" and str(entries[1]["listed_date"]) == "2025-01-01"
+    entries = extract_entries(raw, config, "https://another.example/news")
+    assert all(e["listed_date"] is None for e in entries)

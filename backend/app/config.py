@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -21,6 +22,8 @@ class Settings(BaseSettings):
     import_max_bytes: int = 12_000_000
     import_max_pages: int = 100
     dns_mode: Literal["system", "cloudflare"] = "system"
+    editorial_review_enabled: bool = False
+    editorial_review_start_at: datetime | None = None
     generation_enabled: bool = False
     generation_provider: Literal["codex", "deepseek"] = "codex"
     deepseek_api_key_file: Path = PROJECT_ROOT / "data/credentials/deepseek-api.key"

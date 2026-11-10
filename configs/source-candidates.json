@@ -3,8 +3,10 @@
     "name": "中控技术",
     "url": "https://www.supcon.com/",
     "focus": "工业分析、工业 AI、时序模型、流程工业应用",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-11-10",
+    "validation": "栏目链接及正文发布日期已核对，已启用固定采集"
   },
   {
     "name": "宝信软件",
@@ -24,8 +26,10 @@
     "name": "TDengine／涛思数据",
     "url": "https://www.taosdata.com/",
     "focus": "时序数据平台、工业数据管理与分析",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-11-10",
+    "validation": "栏目链接及正文发布日期已核对，已启用固定采集"
   },
   {
     "name": "容知日新",

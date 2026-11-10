@@ -123,7 +123,7 @@ def test_leaf_div_article_body_and_publication_date():
     assert result["published_date"].isoformat() == "2026-10-19"
     assert len(result["blocks"]) == 2
     assert "When new orders" in result["blocks"][0]["text"]
-    assert result["parser_version"] == "v5"
+    assert result["parser_version"] == "v6"
 
 
 def test_pdf_explicit_publication_date():
@@ -183,7 +183,7 @@ def test_related_article_card_outside_main_is_not_the_original_body():
     body = " ".join(b["text"] for b in parsed["blocks"])
     assert "asset models" in body and "explicit upgrade" in body
     assert "teaser" not in body
-    assert parsed["parser_version"] == "v5"
+    assert parsed["parser_version"] == "v6"
 
 
 def test_article_inside_main_remains_the_body():
@@ -208,3 +208,39 @@ def test_pdf_reading_order_does_not_interleave_two_columns():
     parsed = parse_document(stream.getvalue(), "application/pdf", pdf_reading_order=True)
     text = parsed["blocks"][0]["text"]
     assert text.index("Left column continues") < text.index("Right column begins")
+
+
+def test_verified_domestic_article_dates_not_updated_timestamp():
+    raw = b"""<html><head><title>Product</title><meta property="og:updated_time" content="2026-11-10T14:00:00Z"></head>
+    <body><article><h1>Product release</h1><p class="gb-text-e3756217">2026-11-04 / News</p><p>Capabilities and limits of the new product.</p></article></body></html>"""
+    assert (
+        str(
+            parse_document(raw, "text/html", final_url="https://www.taosdata.com/news/1.html")[
+                "published_date"
+            ]
+        )
+        == "2026-11-04"
+    )
+    assert (
+        parse_document(raw, "text/html", final_url="https://another.example/news")["published_date"] is None
+    )
+    assert (
+        parse_document(
+            raw.replace(b"gb-text-e3756217", b"unrelated"),
+            "text/html",
+            final_url="https://www.taosdata.com/news/1.html",
+        )["published_date"]
+        is None
+    )
+    supcon = raw.replace(
+        b'<p class="gb-text-e3756217">2026-11-04 / News</p>',
+        b'<div class="time font16 marginT10">2026-11-04</div>',
+    )
+    assert (
+        str(
+            parse_document(supcon, "text/html", final_url="https://www.supcon.com/news/1.html")[
+                "published_date"
+            ]
+        )
+        == "2026-11-04"
+    )

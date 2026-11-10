@@ -144,5 +144,54 @@
       "max_imports": 1,
       "max_entries": 100
     }
+  },
+  {
+    "name": "TDengine 工业数据与分析",
+    "enabled": true,
+    "config": {
+      "url": "https://www.taosdata.com/news",
+      "adapter": "html",
+      "link_selector": "h2 a[href*=\"/news/\"]",
+      "allowed_path": "/news/",
+      "keywords": [
+        "工业",
+        "IDMP",
+        "连接",
+        "时序",
+        "智能体",
+        "分析"
+      ],
+      "category": "platform",
+      "publisher": "涛思数据",
+      "nature": "vendor",
+      "interval_minutes": 720,
+      "lookback_days": 30,
+      "max_imports": 2,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "中控技术工业 AI 与智能体",
+    "enabled": true,
+    "config": {
+      "url": "https://www.supcon.com/news/gongsidongtai",
+      "adapter": "html",
+      "link_selector": "a[href^=\"/news/\"][href$=\".html\"]",
+      "allowed_path": "/news/",
+      "keywords": [
+        "工业AI",
+        "工业 AI",
+        "智能",
+        "TPT",
+        "自主运行"
+      ],
+      "category": "agent",
+      "publisher": "中控技术",
+      "nature": "vendor",
+      "interval_minutes": 720,
+      "lookback_days": 30,
+      "max_imports": 2,
+      "max_entries": 100
+    }
   }
 ]

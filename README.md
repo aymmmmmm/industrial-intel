@@ -122,6 +122,9 @@ cd backend
 
 ## 检查与开发资料
 
+[持续供稿与辅助审核方案](docs/continuous-delivery-five-20261110.md) · [本轮实施和实际验证记录](docs/continuous-delivery-results-20261110.md)。
+
+
 ```bash
 make check
 make test

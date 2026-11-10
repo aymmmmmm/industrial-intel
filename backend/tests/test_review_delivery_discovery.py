@@ -324,3 +324,49 @@ def test_google_news_selects_chinese_locale_and_requires_original_link(admin, mo
         ).status_code
         == 422
     )
+
+
+def test_discovery_pagination_filters_and_review_notes(admin):
+    from app.models import DiscoveryCandidate, AuditEntry
+
+    c, sessions, ids = admin
+    with sessions() as db:
+        search = DiscoverySearch(
+            query="industrial agent", category="agent", provider="bing", requested_by=ids["admin"]
+        )
+        db.add(search)
+        db.flush()
+        for i in range(105):
+            db.add(
+                DiscoveryCandidate(
+                    search_id=search.id,
+                    url=f"https://vendor.example/news/{i}",
+                    title=f"Candidate {i}",
+                    identity_key=f"test-{i}",
+                    status="pending",
+                )
+            )
+        db.commit()
+    first = c.get("/api/admin/discovery?limit=100&status=pending").json()
+    second = c.get("/api/admin/discovery?limit=100&offset=100&status=pending").json()
+    assert first["total"] == 105 and len(second["candidates"]) == 5
+    assert not ({x["id"] for x in first["candidates"]} & {x["id"] for x in second["candidates"]})
+    candidate = second["candidates"][0]["id"]
+    r = c.post(
+        f"/api/admin/discovery/candidates/{candidate}/review",
+        json={"action": "defer", "note": "待追溯厂商原始公告"},
+    )
+    assert r.status_code == 200 and r.json()["status"] == "pending"
+    r = c.post(
+        f"/api/admin/discovery/candidates/{candidate}/review",
+        json={"action": "dismiss", "note": "同一事件重复线索"},
+    )
+    assert r.status_code == 200
+    dismissed = c.get("/api/admin/discovery?status=dismissed").json()
+    assert dismissed["total"] == 1 and dismissed["candidates"][0]["review_note"] == "同一事件重复线索"
+    with sessions() as db:
+        assert db.scalar(
+            select(AuditEntry).where(
+                AuditEntry.target_id == candidate, AuditEntry.action == "discovery.review"
+            )
+        )

@@ -59,7 +59,8 @@ warnings 记录解析警告、事实局限或需要人工核对的部分，不�
 图不足以增加信息或原文缺乏明确关系时，两处都用 null。图的节点、关系共用 evidence 的 key。
 图只能使用 schema 规定的字段，不含 placement。正文和图合计不得出现未引用的证据。
 流程图仅使用原文报告的关系；逻辑图可含明确标注的条件推断。图注、alt 保留条件，不画虚构实验曲线。
-输出只能包含 content、evidence、warnings 三个字段，严格遵守 JSON Schema。
+输出只能包含 content、evidence、warnings 三个字段，所有层级严格遵守 JSON Schema。
+不要新增 nodes_note、text_note、type_note、lead_extra 等字段；必要说明写入已有正文或 warnings。
 """
 
 

@@ -1,3 +1,4 @@
+from .auxiliary_review import router as auxiliary_review_router
 from .publication import router as publication_router
 from .runtime_observation import router as observation_router
 from .review_api import router as review_router
@@ -54,6 +55,7 @@ from .schemas import (
 app = FastAPI(
     title="工业情报内容服务", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json"
 )
+app.include_router(auxiliary_review_router)
 app.include_router(publication_router)
 app.include_router(discovery_router)
 app.include_router(notification_router)

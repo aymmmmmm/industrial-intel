@@ -77,6 +77,7 @@ def main():
         DigestSchedule,
         CollectionBudget,
         GenerationTask,
+        EditorialReviewTask,
         ImportTask,
     )
 
@@ -150,16 +151,26 @@ def main():
             db.execute(select(1))
             add("database", "数据库", "ok", "连接及查询成功")
             from app.runtime_observation import observation
+
             observed = observation(db)
             notice = observed["notifications"]
-            add("notification_delivery", "微信通知", "warning" if notice.get("unknown") or notice.get("failed") else "ok",
-                f"近七日已发送 {notice.get('sent', 0)} 条，等待配置或授权 {notice.get('blocked', 0)} 条，送达未知 {notice.get('unknown', 0)} 条，确定失败 {notice.get('failed', 0)} 条")
-            add("source_discovery", "新来源发现", "warning" if observed["discovery"].get("failed") else "ok",
-                f"最近检查成功 {observed['discovery'].get('succeeded', 0)} 组，失败 {observed['discovery'].get('failed', 0)} 组")
+            add(
+                "notification_delivery",
+                "微信通知",
+                "warning" if notice.get("unknown") or notice.get("failed") else "ok",
+                f"近七日已发送 {notice.get('sent', 0)} 条，等待配置或授权 {notice.get('blocked', 0)} 条，送达未知 {notice.get('unknown', 0)} 条，确定失败 {notice.get('failed', 0)} 条",
+            )
+            add(
+                "source_discovery",
+                "新来源发现",
+                "warning" if observed["discovery"].get("failed") else "ok",
+                f"最近检查成功 {observed['discovery'].get('succeeded', 0)} 组，失败 {observed['discovery'].get('failed', 0)} 组",
+            )
             for model, name, minutes in [
                 (ImportTask, "原文导入", 5),
                 (CollectionRun, "固定采集", 5),
                 (GenerationTask, "文章生成", 32),
+                (EditorialReviewTask, "原文辅助审核", 32),
                 (DigestTask, "汇总生成", 32),
             ]:
                 counts = dict(

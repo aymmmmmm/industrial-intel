@@ -32,9 +32,9 @@ def test_limit_revision_and_manual_batch_idempotency(pipeline, monkeypatch):  # 
         waiting = db.scalar(select(CollectionItem).where(CollectionItem.status == "budget_wait"))
         waiting_id = waiting.id
     body = {"request_key": "manual-batch-001", "item_ids": [waiting_id]}
-    assert client.post(
-        "/api/admin/collection/batch", json={**body, "request_key": "x" * 37}
-    ).status_code == 422
+    assert (
+        client.post("/api/admin/collection/batch", json={**body, "request_key": "x" * 37}).status_code == 422
+    )
     one = client.post("/api/admin/collection/batch", json=body)
     assert one.status_code == 202 and one.json()["items"][0]["status"] == "generating"
     assert client.post("/api/admin/collection/batch", json=body).json()["reused"] is True
@@ -382,3 +382,32 @@ def test_final_manual_retry_explains_rejected_quote_without_loosening_validation
     with pytest.raises(GenerationFailure, match="摘录"):
         generation.validate_result(result, source)
     assert json.loads((first / "response.json").read_text()) == raw
+
+
+def test_schema_retry_reports_exact_paths_without_accepting_extra_fields(tmp_path):
+    from app.paper_generation import article_retry_feedback
+    from pydantic import ValidationError
+
+    previous = tmp_path / "1"
+    current = tmp_path / "2"
+    previous.mkdir()
+    current.mkdir()
+    raw = {"content": {"reading": {"lead_extra": "not allowed"}}}
+    (previous / "response.json").write_text(json.dumps(raw))
+    result = article_retry_feedback(current, {})
+    assert "<schema_errors>" in result
+    assert "content.reading.lead_extra" in result
+    assert "extra_forbidden" in result
+    with pytest.raises(ValidationError):
+        pg.generation.GeneratedArticle.model_validate(raw)
+
+
+def test_manual_retry_reports_json_error_before_response_file_exists(tmp_path):
+    previous = tmp_path / "1" / "article" / "call-1"
+    previous.mkdir(parents=True)
+    current = tmp_path / "2"
+    current.mkdir()
+    (previous / "provider-content.txt").write_text('{"content":{"sections":[{"title":"A"},]}}')
+    feedback = pg.article_retry_feedback(current, {"articles": []})
+    assert "<invalid_json_excerpt>" in feedback and "第1行" in feedback
+    assert "上次输出不是合法 JSON" in feedback

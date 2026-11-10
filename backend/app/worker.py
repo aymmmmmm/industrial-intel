@@ -32,10 +32,18 @@ logger = logging.getLogger(__name__)
 celery = Celery(
     "industrial_intel",
     broker=settings.redis_url,
-    include=["app.collection_worker", "app.digest_worker", "app.notifications", "app.discovery", "app.publication"],
+    include=[
+        "app.collection_worker",
+        "app.digest_worker",
+        "app.notifications",
+        "app.discovery",
+        "app.publication",
+        "app.auxiliary_review",
+    ],
 )
 celery.conf.update(
     beat_schedule={
+        "auxiliary-review": {"task": "industrial_intel.auxiliary_review_tick", "schedule": 60.0},
         "article-publication": {"task": "industrial_intel.publication_tick", "schedule": 60.0},
         "notification-delivery": {"task": "industrial_intel.notification_tick", "schedule": 60.0},
         "source-discovery": {"task": "industrial_intel.discovery_tick", "schedule": 300.0},
@@ -45,6 +53,7 @@ celery.conf.update(
     timezone="UTC",
     task_serializer="json",
     task_routes={
+        "industrial_intel.auxiliary_review": {"queue": "generation"},
         "industrial_intel.generate_article": {"queue": "generation"},
         "industrial_intel.generate_digest": {"queue": "generation"},
     },
@@ -68,7 +77,7 @@ def dispatch(task_id: str) -> bool:
 
 
 def store_document(db, raw: bytes, media: str, final_url: str, parsed=None):
-    parsed = parsed if parsed is not None else parse_document(raw, media)
+    parsed = parsed if parsed is not None else parse_document(raw, media, final_url=final_url)
     url = canonical_url(final_url)
     parts = urlsplit(url)
     origin = f"{parts.scheme}://{parts.netloc}"
@@ -260,6 +269,15 @@ def generate_article(task_id: str):
                 code, reason = "invalid_schema", "生成结果不符合文章格式，未保存文章；请检查任务结果"
             else:
                 code, reason = "generation_error", "生成或保存失败，请检查任务日志；未自动重试"
+            validation = None
+            if isinstance(exc, ValidationError):
+                validation = {
+                    "schema_errors": [
+                        {"path": ".".join(map(str, e["loc"])), "type": e["type"], "message": e["msg"]}
+                        for e in exc.errors(include_input=False, include_url=False)[:20]
+                    ]
+                }
+                reason += "；" + "、".join(e["path"] for e in validation["schema_errors"])
             with SessionLocal() as db:
                 db.execute(
                     update(GenerationTask)
@@ -268,7 +286,13 @@ def generate_article(task_id: str):
                         GenerationTask.status == "processing",
                         GenerationTask.attempts == attempt,
                     )
-                    .values(status="failed", error_code=code, error=reason, finished_at=now())
+                    .values(
+                        status="failed",
+                        error_code=code,
+                        error=reason,
+                        validation=validation,
+                        finished_at=now(),
+                    )
                 )
                 db.commit()
         finally:

@@ -397,3 +397,25 @@ class PublicationReview(Base):
     note: Mapped[str] = mapped_column(Text)
     reviewed_by: Mapped[str] = mapped_column(ForeignKey("members.id"))
     reviewed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class EditorialReviewTask(Identity, Base):
+    __tablename__ = "editorial_review_tasks"
+    __table_args__ = (UniqueConstraint("article_id", "version", name="uq_editorial_review_version"),)
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    requested_by: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    status: Mapped[str] = mapped_column(String(24), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    provider: Mapped[str] = mapped_column(String(20))
+    model: Mapped[str] = mapped_column(String(100))
+    reasoning_effort: Mapped[str] = mapped_column(String(20))
+    source_snapshot: Mapped[dict] = mapped_column(JSON)
+    prompt: Mapped[str] = mapped_column(Text)
+    output_schema: Mapped[dict] = mapped_column(JSON)
+    result: Mapped[dict | None] = mapped_column(JSON)
+    usage: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

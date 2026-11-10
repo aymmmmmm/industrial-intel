@@ -15,7 +15,7 @@ from pypdf import PdfReader
 from .config import settings
 
 
-PARSER_VERSION = "v5"
+PARSER_VERSION = "v6"
 
 
 class ImportFailure(ValueError):
@@ -156,7 +156,7 @@ def download(url: str, *, allow_feed: bool = False, allow_json: bool = False) ->
     raise ImportFailure("来源重定向次数过多")
 
 
-def parse_document(raw: bytes, media: str, *, pdf_reading_order=False) -> dict:
+def parse_document(raw: bytes, media: str, *, pdf_reading_order=False, final_url="") -> dict:
     warnings = []
     published = None
     blocks = []
@@ -270,6 +270,21 @@ def parse_document(raw: bytes, media: str, *, pdf_reading_order=False) -> dict:
                     break
                 except ValueError:
                     pass
+        if published is None:
+            # These verified article headers contain publication dates, not update timestamps.
+            host = urlsplit(final_url).hostname
+            selector = {
+                "www.taosdata.com": "p.gb-text-e3756217",
+                "www.supcon.com": "div.time.font16.marginT10",
+            }.get(host)
+            nodes = soup.select(selector) if selector else []
+            if len(nodes) == 1:
+                match = re.match(r"^(20\d{2}-\d{2}-\d{2})(?:\s|$)", nodes[0].get_text(" ", strip=True))
+                if match:
+                    try:
+                        published = date.fromisoformat(match[1])
+                    except ValueError:
+                        pass
         for node in soup.select("script,style,nav,header,footer,aside,noscript,form"):
             node.decompose()
         main = soup.find("main")

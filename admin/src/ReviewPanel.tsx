@@ -1,3 +1,4 @@
+import { AuxiliaryReviewPanel } from "./AuxiliaryReviewPanel";
 import { useEffect, useState } from "react";
 import { api, post } from "./api";
 import type { Article, Content, Evidence, SourceDocument } from "./types";
@@ -136,6 +137,7 @@ export function ReviewPanel({
               {error}
             </p>
           )}
+          <AuxiliaryReviewPanel article={article} dirty={dirty} />
           <h3>原文对照</h3>
           <div className="review-columns">
             <div>

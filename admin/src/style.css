@@ -947,3 +947,20 @@ th {
 .publication-table th, .publication-table td { overflow-wrap: anywhere; vertical-align: top; }
 .publication-table td:nth-child(3) { white-space: nowrap; }
 .publication-table td:first-child button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.5; }
+
+.auxiliary-review-item {
+  display: block;
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e8f0;
+  overflow-wrap: anywhere;
+}
+.auxiliary-review-item > .card {
+  margin-top: 16px;
+}
+.auxiliary-review-item blockquote {
+  margin: 12px 0;
+  padding-left: 12px;
+  border-left: 3px solid #dbe6fb;
+  white-space: pre-wrap;
+}
