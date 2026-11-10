@@ -109,3 +109,16 @@ def article_data(db, article, version):
             if (e := db.get(Evidence, key)) is not None
         ],
     }
+
+
+def publish_version(db, article, version, member, at):
+    """Apply a checked publication within the caller's transaction."""
+    checks = publication_checks(db, version.content)
+    if checks["errors"]:
+        raise HTTPException(422, {"message": "文章未通过发布检查", **checks})
+    if article.status != "published" or article.published_version != version.number:
+        article.status, article.published_version = "published", version.number
+        article.first_published_at = article.first_published_at or at
+        article.updated_at = at
+        audit(db, member, "article.publish", article.id,
+              {"version": version.number, "evidence_reviewed": True})

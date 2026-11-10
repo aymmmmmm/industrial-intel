@@ -198,9 +198,11 @@ def extract_entries(raw, config, final_url):
                 "relevant": relevant,
             }
         )
-        if len(result) >= config.max_entries:
-            break
-    return result
+    # Scan the whole downloaded listing before limiting results. Unrelated feed
+    # entries must not hide matching articles farther down the same response.
+    # Stable ordering keeps the publisher's order within each group.
+    result.sort(key=lambda entry: not entry["relevant"])
+    return result[: config.max_entries]
 
 
 def plan_data(plan):

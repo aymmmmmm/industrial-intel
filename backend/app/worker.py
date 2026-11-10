@@ -32,10 +32,11 @@ logger = logging.getLogger(__name__)
 celery = Celery(
     "industrial_intel",
     broker=settings.redis_url,
-    include=["app.collection_worker", "app.digest_worker", "app.notifications", "app.discovery"],
+    include=["app.collection_worker", "app.digest_worker", "app.notifications", "app.discovery", "app.publication"],
 )
 celery.conf.update(
     beat_schedule={
+        "article-publication": {"task": "industrial_intel.publication_tick", "schedule": 60.0},
         "notification-delivery": {"task": "industrial_intel.notification_tick", "schedule": 60.0},
         "source-discovery": {"task": "industrial_intel.discovery_tick", "schedule": 300.0},
         "fixed-source-checks": {"task": "industrial_intel.collection_tick", "schedule": 60.0},

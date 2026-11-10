@@ -121,7 +121,7 @@
       "interval_minutes": 360,
       "lookback_days": 30,
       "max_imports": 1,
-      "max_entries": 10
+      "max_entries": 50
     }
   },
   {

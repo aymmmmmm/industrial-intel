@@ -387,3 +387,36 @@ def test_import_retry_resumes_failed_item_without_reimport(pipeline, monkeypatch
         assert (task_id in dispatched) == (task_status == "queued")
         if task_status == "failed":
             assert item.reason == "公共 DNS 查询失败"
+
+
+@pytest.mark.parametrize("adapter", ["feed", "html"])
+def test_matching_entries_are_selected_before_listing_limit(adapter):
+    rows = [
+        ("general-a", "General news"),
+        ("general-b", "Company news"),
+        ("series-a", "Time series classification"),
+        ("series-b", "Time series forecasting"),
+        ("series-a", "Time series duplicate"),
+    ]
+    if adapter == "feed":
+        raw = ("<rss><channel>" + "".join(
+            f"<item><title>{title}</title><link>https://source.example/posts/{slug}</link></item>"
+            for slug, title in rows
+        ) + "</channel></rss>").encode()
+    else:
+        raw = ("<article>" + "".join(
+            f'<a href="/posts/{slug}">{title}</a>' for slug, title in rows
+        ) + "</article>").encode()
+    cfg = config(keywords=["time series"], max_entries=2)
+    cfg["adapter"] = adapter
+    selected = c.extract_entries(raw, cfg, cfg["url"])
+    assert [r["url"].rsplit("/", 1)[-1] for r in selected] == ["series-a", "series-b"]
+    assert all(r["relevant"] for r in selected)
+    cfg["max_entries"] = 3
+    selected = c.extract_entries(raw, cfg, cfg["url"])
+    assert [r["relevant"] for r in selected] == [True, True, False]
+    assert selected[-1]["url"].endswith("general-a")
+    cfg["keywords"] = []
+    cfg["max_entries"] = 2
+    selected = c.extract_entries(raw, cfg, cfg["url"])
+    assert [r["url"].rsplit("/", 1)[-1] for r in selected] == ["general-a", "general-b"]

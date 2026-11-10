@@ -941,3 +941,9 @@ th {
   margin: 0;
   padding: 0;
 }
+
+
+.publication-table { table-layout: fixed; width: 100%; }
+.publication-table th, .publication-table td { overflow-wrap: anywhere; vertical-align: top; }
+.publication-table td:nth-child(3) { white-space: nowrap; }
+.publication-table td:first-child button { max-width: 100%; white-space: normal; text-align: left; line-height: 1.5; }

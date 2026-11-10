@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, post, setCsrf } from "./api";
+import { PublicationPanel } from "./PublicationPanel";
 import { ObservationPanel } from "./ObservationPanel";
 import { DiscoveryPanel } from "./DiscoveryPanel";
 import { DeliveryPanel } from "./DeliveryPanel";
@@ -14,6 +15,7 @@ import type { Member, Overview, Session, SourceDocument } from "./types";
 const pages = [
   ["imports", "原文导入"],
   ["articles", "文章管理"],
+  ["publication", "选题排期"],
   ["collection", "固定采集"],
   ["digests", "日报与周报"],
   ["sources", "来源登记"],
@@ -368,6 +370,14 @@ export function App() {
             onDraft={(doc) => {
               setArticleId(null);
               setSeed(doc);
+              setPage("articles");
+            }}
+          />
+        ) : page === "publication" ? (
+          <PublicationPanel
+            onOpen={(id) => {
+              setArticleId(id);
+              setSeed(null);
               setPage("articles");
             }}
           />

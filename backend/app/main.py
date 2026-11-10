@@ -1,3 +1,4 @@
+from .publication import router as publication_router
 from .runtime_observation import router as observation_router
 from .review_api import router as review_router
 from .notifications import router as notification_router
@@ -53,6 +54,7 @@ from .schemas import (
 app = FastAPI(
     title="工业情报内容服务", version="0.1.0", docs_url="/api/docs", openapi_url="/api/openapi.json"
 )
+app.include_router(publication_router)
 app.include_router(discovery_router)
 app.include_router(notification_router)
 app.include_router(review_router)
@@ -427,6 +429,8 @@ def publish(
     member: Member = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    from .publication import policy
+    policy(db, lock=True)
     article = get_article(db, article_id, True)
     check_revision(article, data.expected_revision)
     version = latest_version(db, article)
@@ -435,14 +439,9 @@ def publish(
         raise HTTPException(422, {"message": "文章未通过发布检查", **result})
     if not data.evidence_reviewed:
         raise HTTPException(422, "请先核对原文事实、数字、条件与洞察边界")
-    if article.status != "published" or article.published_version != version.number:
-        article.status, article.published_version = "published", version.number
-        article.first_published_at = article.first_published_at or now()
-        article.updated_at = now()
-        audit(
-            db, member, "article.publish", article.id, {"version": version.number, "evidence_reviewed": True}
-        )
-        db.commit()
+    from .content import publish_version
+    publish_version(db, article, version, member, now())
+    db.commit()
     return article_data(db, article, version)
 
 

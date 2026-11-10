@@ -380,3 +380,20 @@ class CollectionBatch(Base):
     item_ids: Mapped[list] = mapped_column(JSON)
     result: Mapped[list] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
+
+
+class PublicationPolicy(Base):
+    __tablename__ = "publication_policy"
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PublicationReview(Base):
+    __tablename__ = "publication_reviews"
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer)
+    relevance: Mapped[str] = mapped_column(String(20))
+    decision: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str] = mapped_column(Text)
+    reviewed_by: Mapped[str] = mapped_column(ForeignKey("members.id"))
+    reviewed_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=now)
