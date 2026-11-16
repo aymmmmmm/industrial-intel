@@ -46,6 +46,24 @@ type Issue = {
   excluded: { id: string; title: string; reason: string }[];
   checks: { errors: string[]; warnings: string[] };
   task: Task | null;
+  automatic_publication: {
+    ready: boolean;
+    reason: string;
+    hold: boolean;
+    check: {
+      status: string;
+      error: string | null;
+      result: {
+        summary: string;
+        issues: {
+          claim: string;
+          explanation: string;
+          suggested_change: string;
+          evidence: { quote: string }[];
+        }[];
+      } | null;
+    } | null;
+  };
 };
 type Schedule = {
   enabled: boolean;
@@ -572,6 +590,51 @@ export function DigestsPanel({
                     </button>
                   )}
                 </div>
+                {selected.automatic_publication && (
+                  <div className="card">
+                    <strong>
+                      自动发布：{selected.automatic_publication.reason}
+                    </strong>
+                    {selected.status === "draft" &&
+                      !selected.automatic_publication.hold && (
+                        <button
+                          disabled={busy || dirty}
+                          onClick={() =>
+                            action(async () =>
+                              accept(
+                                await post<Issue>(
+                                  `/admin/digests/${selected.id}/automatic-hold`,
+                                  { expected_revision: selected.revision },
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          暂停本期自动发布
+                        </button>
+                      )}
+                    {selected.automatic_publication.check?.result && (
+                      <details>
+                        <summary>查看检查依据</summary>
+                        <p>
+                          {selected.automatic_publication.check.result.summary}
+                        </p>
+                        {selected.automatic_publication.check.result.issues.map(
+                          (issue, i) => (
+                            <div key={i}>
+                              <p>{issue.claim}</p>
+                              <p>{issue.explanation}</p>
+                              <p>{issue.suggested_change}</p>
+                              {issue.evidence.map((e, j) => (
+                                <blockquote key={j}>{e.quote}</blockquote>
+                              ))}
+                            </div>
+                          ),
+                        )}
+                      </details>
+                    )}
+                  </div>
+                )}
                 {selected.task && (
                   <p className={selected.task.error ? "error" : "muted"}>
                     {states[selected.task.status]} · {selected.task.model} /{" "}

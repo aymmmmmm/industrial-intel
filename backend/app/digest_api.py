@@ -149,6 +149,7 @@ def regenerate(
 ):
     issue = get_issue(db, issue_id, data.expected_revision)
     task = digests.new_task(db, issue, member)
+    issue.automatic_hold = True
     db.commit()
     if task.status == "queued":
         digest_worker.dispatch(task.id)
@@ -192,7 +193,17 @@ def edit(
     except GenerationFailure as exc:
         raise HTTPException(422, str(exc)) from None
     version = digests.save_version(db, issue, task, content, member)
+    issue.automatic_hold = True
     audit(db, member, "digest.edit", issue.id, {"version": version.number})
+    db.commit()
+    return digests.issue_data(db, issue)
+
+
+@router.post(BASE + "/{issue_id}/automatic-hold")
+def hold_automatic(issue_id: str, data: RevisionInput, member=Depends(require_admin), db=Depends(get_db)):
+    issue = get_issue(db, issue_id, data.expected_revision)
+    issue.automatic_hold = True
+    audit(db, member, "digest.automatic_hold", issue.id)
     db.commit()
     return digests.issue_data(db, issue)
 

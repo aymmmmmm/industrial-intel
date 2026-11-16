@@ -76,7 +76,9 @@ export function AuxiliaryReviewPanel({
   return (
     <section className="card">
       <h3>原文辅助审核</h3>
-      <p className="muted">模型意见需人工核对，不会自动修改正文或批准发布。</p>
+      <p className="muted">
+        发现问题的版本留待处理；未发现问题的版本仍需满足当前自动发布策略。
+      </p>
       {error && (
         <p className="error" role="alert">
           {error}
@@ -116,7 +118,9 @@ export function AuxiliaryReviewPanel({
             <>
               <p>{r.result.summary}</p>
               {r.result.issues.length === 0 && (
-                <p>本次模型审核未指出具体问题，仍需人工确认事实与发布条件。</p>
+                <p>
+                  本次检查未指出具体问题。是否进入排期以“选题排期”中的版本、日期和相关性检查为准。
+                </p>
               )}
               {r.result.issues.map((issue, index) => (
                 <div className="card" key={index}>

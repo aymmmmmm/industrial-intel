@@ -6,9 +6,9 @@
 
 `api.msg4anym.cn` 已解析到 `GATEWAY_HOST`，正式 Let's Encrypt 证书已签发，云端 443 服务和自动续期已启用。云端本机能够通过域名和可信证书访问后端。
 
-当前公网 HTTP 返回腾讯云备案阻断重定向，HTTPS 握手失败。用户提供的腾讯云截图显示域名首次备案已于 2026-11-04 提交，处于腾讯云审核中。公网端口放行和证书配置不代表域名已解除阻断。
+2026年11月16日用户确认ICP备案通过。128直接经公网域名完成TLS 1.3证书校验，健康、登录、文章、专题、个人信息、日报及周报接口均正常。管理接口及接口文档返回404，退出后的会话返回401。公网访问已恢复；实体手机验收仍待完成。
 
-小程序 0.1.3 已上传开发版本并生成预览码，request 合法域名和上传 IP 白名单已由用户保存。当前不能声称实体手机可正常访问；本轮阅读状态和网络恢复改动已构建为独立工程，尚未上传。
+小程序0.1.5已上传开发版本，request合法域名和上传IP白名单已由用户保存。手机工程包含阅读状态和网络恢复功能；当前公网接口验证不等于实体手机验证。
 
 ## 数据请求路径
 
@@ -54,7 +54,7 @@ journalctl --user -u industrial-intel-tunnel.service -n 30
 
 终止一次专用 SSH 转发进程后，用户服务自动启动新进程，云端代理的健康接口恢复成功。仅验证了连接进程故障恢复，未重启云服务器或 128。
 
-结果见 [gateway-check.json](../artifacts/phone-readiness-20261104/gateway-check.json)。正式证书的云端本机检查见 [official-tls-cloud-check.json](../artifacts/phone-readiness-20261104/official-tls-cloud-check.json)。公网 HTTPS 验证见 [public-https-check.json](../artifacts/phone-readiness-20261104/public-https-check.json)；真实手机验收尚未完成。
+结果见 [gateway-check.json](../artifacts/phone-readiness-20261104/gateway-check.json)。正式证书的云端本机检查见 [official-tls-cloud-check.json](../artifacts/phone-readiness-20261104/official-tls-cloud-check.json)。2026年11月16日公网恢复验证见本机 `artifacts/icp-passed-20261116/public-access.json`；真实手机验收尚未完成。
 
 ## HTTPS 与续期
 
@@ -71,7 +71,7 @@ journalctl --user -u industrial-intel-tunnel.service -n 30
 
 - 用户已在微信后台保存 request 合法域名 `https://api.msg4anym.cn`，并启用上传 IP 白名单 `GATEWAY_HOST`。
 - 手机接口配置为 `https://api.msg4anym.cn/api`；域名校验开启。
-- 开发版本 0.1.3 上传成功，临时预览码已生成；不是已提交审核或正式发布。
+- 开发版本0.1.5已上传；临时预览码不等于长期体验版入口，也不表示已提交审核或正式发布。
 - 由管理员微信扫码，使用 reader01 登录，首次修改密码后验证四个主页面和阅读交互。手机实际结果仍待用户反馈。
 
 上传和预览证据见[手机发布说明](phone-release.md)。

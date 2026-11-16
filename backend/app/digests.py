@@ -155,7 +155,7 @@ def period(kind, day, config):
     return cutoff(start_day, kind, config).astimezone(timezone.utc), end.astimezone(timezone.utc)
 
 
-def select_snapshot(db, kind, start, end):
+def select_snapshot(db, kind, start, end, *, enforce_limits=True):
     articles, excluded = [], []
     rows = db.scalars(
         select(Article)
@@ -178,7 +178,10 @@ def select_snapshot(db, kind, start, end):
             .order_by(AuditEntry.created_at.desc(), AuditEntry.id.desc())
             .limit(1)
         )
-        if not entry or not entry.details.get("evidence_reviewed"):
+        if not entry or not (
+            entry.details.get("evidence_reviewed")
+            or (entry.details.get("review_mode") == "automatic" and entry.details.get("review_task_id"))
+        ):
             excluded.append({"id": article.id, "title": article.title, "reason": "缺少截止前的审核发布记录"})
             continue
         version = db.scalar(
@@ -224,12 +227,16 @@ def select_snapshot(db, kind, start, end):
     }
     # Round-trip converts dates in evidence into the exact JSON representation sent to the model.
     snapshot = json.loads(json.dumps(snapshot, ensure_ascii=False, default=str))
-    if (
-        len(articles) > settings.digest_max_articles
-        or len(generation.serialize(snapshot)) > settings.digest_max_source_chars
-    ):
+    if enforce_limits and oversized(snapshot):
         raise HTTPException(422, "本期已发布材料超过汇总输入上限，未截断或遗漏材料；请调整处理方案")
     return snapshot
+
+
+def oversized(snapshot):
+    return (
+        len(snapshot["articles"]) > settings.digest_max_articles
+        or len(generation.serialize(snapshot)) > settings.digest_max_source_chars
+    )
 
 
 def source_checks(db, snapshot):
@@ -315,7 +322,9 @@ def new_task(db, issue, member, automatic=False):
     )
     if active:
         raise HTTPException(409, "此期次正在生成")
-    source = select_snapshot(db, issue.kind, issue.window_start, issue.window_end)
+    source = select_snapshot(
+        db, issue.kind, issue.window_start, issue.window_end, enforce_limits=not automatic
+    )
     source["edition"] = issue.edition or "scheduled"
     if source["articles"] and not settings.generation_enabled:
         raise HTTPException(503, "模型生成尚未启用")
@@ -335,6 +344,10 @@ def new_task(db, issue, member, automatic=False):
         prompt=prompt,
         output_schema=generation.strict_schema(DigestOutput),
     )
+    if oversized(source):
+        task.status, task.error_code = "failed", "source_too_long"
+        task.error = "本期材料超过汇总输入上限，完整来源已保留；未调用模型，后续期次继续运行"
+        task.finished_at = now()
     db.add(task)
     issue.updated_at = now()
     if issue.status != "published":
@@ -446,6 +459,9 @@ def issue_data(db, issue, public=False):
         checks=checks,
     )
     if not public:
+        from .automatic_publication import digest_state
+
+        result["automatic_publication"] = digest_state(db, issue, version)
         result.update(
             task=task_data(latest_task(db, issue)),
             excluded=snapshot["excluded"],

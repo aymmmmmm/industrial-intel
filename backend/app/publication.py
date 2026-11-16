@@ -51,7 +51,9 @@ def reason(db, article, version, review, day):
         return "已发布" if article.status == "published" else "文章已撤回"
     if not review:
         return "尚未完成原文审核"
-    if review.decision != "approved":
+    if getattr(review, "automatic_error", ""):
+        return review.automatic_error
+    if review.decision not in {"approved", "automatic"}:
         return review.note
     if review.version != version.number:
         return "正文已修改，需重新审核"
@@ -78,7 +80,10 @@ def rows(db, day, lock=False):
     articles = db.scalars(query.with_for_update() if lock else query).all()
     result = []
     for a in articles:
-        v, review = latest_version(db, a), db.get(PublicationReview, a.id)
+        from .automatic_publication import article_review
+
+        v = latest_version(db, a)
+        review = article_review(db, a, v, db.get(PublicationReview, a.id))
         result.append((a, v, review, reason(db, a, v, review, day)))
     return result
 
@@ -108,7 +113,7 @@ def execute(db, at, *, manual=False):
     published = []
     for a, v, review, _ in selected:
         owner = db.get(Member, review.reviewed_by)
-        publish_version(db, a, v, owner, at)
+        publish_version(db, a, v, owner, at, automatic_review_id=getattr(review, "automatic_review_id", None))
         audit(
             db,
             owner,
@@ -164,6 +169,8 @@ def overview(_member=Depends(require_admin), db=Depends(get_db)):
     items.sort(key=lambda item: (item["planned_date"] or "9999-12-31", item["title"]))
     return {
         "enabled": bool(p and p.enabled),
+        "automatic_enabled": bool(p and p.automatic_enabled),
+        "automatic_start_at": p.automatic_start_at if p else None,
         "timezone": "Asia/Shanghai",
         "time": "08:00",
         "daily_max": 3,
@@ -182,6 +189,29 @@ def switch(data: SwitchInput, member=Depends(require_admin), db=Depends(get_db))
     audit(db, member, "publication.policy", member.id, {"enabled": data.enabled})
     db.commit()
     return {"enabled": p.enabled}
+
+
+@router.put("/automatic")
+def automatic_switch(data: SwitchInput, member=Depends(require_admin), db=Depends(get_db)):
+    p = policy(db, lock=True)
+    if not p:
+        p = PublicationPolicy(id="team", enabled=False)
+        db.add(p)
+    p.automatic_enabled = data.enabled
+    if data.enabled and not p.automatic_start_at:
+        p.automatic_start_at = now()
+    audit(
+        db,
+        member,
+        "publication.automatic_policy",
+        member.id,
+        {
+            "enabled": data.enabled,
+            "start_at": str(p.automatic_start_at),
+        },
+    )
+    db.commit()
+    return {"enabled": p.automatic_enabled, "start_at": p.automatic_start_at}
 
 
 @router.put("/reviews/{article_id}")
@@ -224,5 +254,8 @@ def run(member=Depends(require_admin), db=Depends(get_db)):
 def publication_tick():
     with SessionLocal() as db:
         result = execute(db, now())
+        from .automatic_publication import publish_digests
+
+        result["digests"] = publish_digests(db, now())
         db.commit()
         return result

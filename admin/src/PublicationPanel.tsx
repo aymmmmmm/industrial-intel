@@ -17,6 +17,8 @@ type Item = {
 };
 type State = {
   enabled: boolean;
+  automatic_enabled: boolean;
+  automatic_start_at: string | null;
   time: string;
   published_today: number;
   daily_max: number;
@@ -85,8 +87,28 @@ export function PublicationPanel({ onOpen }: { onOpen: (id: string) => void }) {
               {data.published_today} 篇
             </p>
             <p>
-              直接相关优先，相近主题补充。正文改版后需要重新审核；超过30天的原文暂缓。预计日期会随新稿、审核结果和手动发布变化。
+              直接相关优先，相近主题补充。正文改版后需要重新检查；超过30天的原文暂缓。预计日期会随新稿、检查结果和手动发布变化。
             </p>
+            <p>
+              {data.automatic_enabled
+                ? "检查通过后自动发布，异常留待审核"
+                : "自动检查发布已暂停"}
+              {data.automatic_start_at &&
+                ` · 适用于 ${new Date(data.automatic_start_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 起的新内容`}
+            </p>
+            <button
+              disabled={busy}
+              onClick={() =>
+                act(() =>
+                  api("/admin/publication/automatic", {
+                    method: "PUT",
+                    body: JSON.stringify({ enabled: !data.automatic_enabled }),
+                  }),
+                )
+              }
+            >
+              {data.automatic_enabled ? "暂停自动检查发布" : "启用自动检查发布"}
+            </button>
             <button
               disabled={busy}
               onClick={() =>
@@ -152,9 +174,11 @@ export function PublicationPanel({ onOpen }: { onOpen: (id: string) => void }) {
                     <td>
                       {item.decision === "approved"
                         ? "已通过"
-                        : item.decision === "hold"
-                          ? "暂缓"
-                          : "待审核"}
+                        : item.decision === "automatic"
+                          ? "自动检查通过"
+                          : item.decision === "hold"
+                            ? "暂缓"
+                            : "待审核"}
                       <div>
                         {item.relevance === "direct"
                           ? "直接相关"

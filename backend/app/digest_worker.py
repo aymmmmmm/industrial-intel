@@ -70,6 +70,8 @@ def generate_digest(task_id):
                 task = db.get(DigestTask, task_id)
                 if not settings.generation_enabled or not valid_owner(db, task.requested_by):
                     raise GenerationFailure("disabled", "模型生成或提交管理员已停用")
+                if digests.oversized(task.source_snapshot):
+                    raise GenerationFailure("source_too_long", "汇总输入仍超过上限，未调用模型")
                 checks = digests.source_checks(db, task.source_snapshot)
                 if checks["errors"]:
                     raise GenerationFailure("source_unavailable", "；".join(checks["errors"]))
@@ -99,7 +101,8 @@ def generate_digest(task_id):
                     "errors": [],
                     "warnings": checks["warnings"]
                     + output.warnings
-                    + ["结构和引用检查不能替代人工事实审核。"],
+                    + ["结构与引用检查已完成，事实和结论另行检查。"],
+                    "generation_warnings": output.warnings,
                     "semantic_reviewed": False,
                 }
                 task.status, task.finished_at = "succeeded", now()

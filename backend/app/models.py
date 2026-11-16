@@ -1,7 +1,17 @@
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    Date,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, UTCDateTime
@@ -228,6 +238,7 @@ class DigestIssue(Identity, Base):
     window_start: Mapped[datetime] = mapped_column(UTCDateTime())
     window_end: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
     timezone: Mapped[str] = mapped_column(String(40), default="Asia/Shanghai")
+    automatic_hold: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(24), default="draft")
     revision: Mapped[int] = mapped_column(Integer, default=1)
     published_version: Mapped[int | None] = mapped_column(Integer)
@@ -386,6 +397,8 @@ class PublicationPolicy(Base):
     __tablename__ = "publication_policy"
     id: Mapped[str] = mapped_column(String(20), primary_key=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    automatic_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    automatic_start_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class PublicationReview(Base):
@@ -401,8 +414,13 @@ class PublicationReview(Base):
 
 class EditorialReviewTask(Identity, Base):
     __tablename__ = "editorial_review_tasks"
-    __table_args__ = (UniqueConstraint("article_id", "version", name="uq_editorial_review_version"),)
-    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), index=True)
+    __table_args__ = (
+        UniqueConstraint("article_id", "version", name="uq_editorial_review_version"),
+        UniqueConstraint("digest_id", "version", name="uq_digest_review_version"),
+        CheckConstraint("(article_id IS NULL) <> (digest_id IS NULL)", name="ck_review_one_target"),
+    )
+    article_id: Mapped[str | None] = mapped_column(ForeignKey("articles.id"), index=True)
+    digest_id: Mapped[str | None] = mapped_column(ForeignKey("digest_issues.id"), index=True)
     version: Mapped[int] = mapped_column(Integer)
     requested_by: Mapped[str] = mapped_column(ForeignKey("members.id"))
     status: Mapped[str] = mapped_column(String(24), default="queued", index=True)

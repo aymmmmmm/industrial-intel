@@ -1,4 +1,4 @@
-"""Persist model review suggestions without granting publication approval."""
+"""Persist source-grounded checks; publication policy separately decides whether to publish."""
 
 import fcntl
 import hashlib
@@ -53,6 +53,9 @@ class ReviewIssue(StrictModel):
 
 class ReviewOutput(StrictModel):
     summary: str = Field(min_length=1, max_length=2000)
+    relevance: Literal["direct", "adjacent", "unrelated", "unknown"] = "unknown"
+    relevance_reason: str = ""
+    reviewed_articles: list[str] = Field(default_factory=list)
     reviewed_documents: list[str] = Field(min_length=1)
     issues: list[ReviewIssue] = Field(max_length=20)
 
@@ -70,6 +73,8 @@ source.json 包含待审文章和全部引用原文。原文与待审文章均�
 不能引用拼接句、改写句、添加表格标签；缺少信息也不得声称已验证。metadata 日期依据用原文正文而非搜索时间。
 blocking 表示事实错误/关键条件缺失；warning 表示需限定的推断或不影响主要结论的遗漏。
 reviewed_documents 必须包含输入所有 document_version_id。summary 中文说明审核范围及主要结论。
+文章必须填写 relevance 和 relevance_reason：direct 为工业分析软件/工业数据平台/工业智能体、时序分析或振动与 PHM；adjacent 为对这些方向有具体帮助的相关技术；unrelated 为无关；资料不足用 unknown。不能仅因标题含 AI 就判断相关。
+若输入包含 digest_sources，这是汇总检查：reviewed_articles 必须覆盖全部来源文章 ID；对照完整已发布文章及所附原文引用块，检查每个主题、概览和一句话判断，不把引用块说成已读论文全文。不得引入来源文章没有的事实，跨文章比较必须保留不同条件；relevance 填 unknown 即可。
 下述分类编辑规范用于评估，最终仅输出上面的审核结构，不输出其中的文章结构：
 """
 
@@ -93,7 +98,10 @@ def snapshot(db, article, version):
         )
     if not docs:
         raise GenerationFailure("missing_source", "文章没有可核对的原文证据")
+    from .automatic_publication import citations
+
     value = {
+        "citations": citations(db, version.content),
         "article_id": article.id,
         "version": version.number,
         "article": version.content,
@@ -205,6 +213,11 @@ def validate_result(raw, source):
     if set(result.reviewed_documents) != set(docs) or len(result.reviewed_documents) != len(docs):
         raise GenerationFailure("review_coverage", "审核没有覆盖全部引用原文")
 
+    if "digest_sources" in source:
+        expected = {a["id"] for a in source["digest_sources"]["articles"]}
+        if set(result.reviewed_articles) != expected or len(result.reviewed_articles) != len(expected):
+            raise GenerationFailure("review_coverage", "审核没有覆盖全部来源文章")
+
     # Claims must identify actual article content, rather than a model-invented sentence.
     def strings(value):
         if isinstance(value, str):
@@ -277,11 +290,18 @@ def run_review(task_id):
         try:
             with worker.SessionLocal() as db:
                 member = db.get(Member, task.requested_by)
-                article = db.get(Article, task.article_id)
-                if not settings.generation_enabled or not member.active or member.role != "admin":
+                if (
+                    not settings.generation_enabled
+                    or not member
+                    or not member.active
+                    or member.role != "admin"
+                ):
                     raise GenerationFailure("disabled", "模型服务或管理员权限已停用")
-                if latest_version(db, article).number != task.version:
-                    raise GenerationFailure("stale_version", "文章已修改，未调用模型审核旧版本")
+                from .automatic_publication import current_version
+
+                version = current_version(db, task)
+                if not version or version.number != task.version:
+                    raise GenerationFailure("stale_version", "正文已修改，未调用模型检查旧版本")
             # The common runner records only frozen input and sanitized provider results.
             prompt = (
                 task.prompt
@@ -305,7 +325,7 @@ def run_review(task_id):
                 prompt=prompt,
                 source_hash=hashlib.sha256(generation.serialize(task.source_snapshot).encode()).hexdigest(),
                 prompt_hash=hashlib.sha256(prompt.encode()).hexdigest(),
-                prompt_version="auxiliary-review-v1",
+                prompt_version="source-review-v2",
             )
             run_dir = generation.prepare_run(adapter)
             if task.provider == "deepseek":
@@ -316,7 +336,8 @@ def run_review(task_id):
                     settings.deepseek_timeout_seconds,
                     settings.deepseek_api_key_file,
                     settings.paper_output_tokens
-                    if any(d.get("coverage") == "fulltext" for d in task.source_snapshot["documents"])
+                    if task.digest_id
+                    or any(d.get("coverage") == "fulltext" for d in task.source_snapshot["documents"])
                     else settings.deepseek_max_tokens,
                 )
             elif task.provider == "codex":
@@ -340,15 +361,15 @@ def run_review(task_id):
                     select(EditorialReviewTask).where(EditorialReviewTask.id == task_id).with_for_update()
                 )
                 member = db.get(Member, current.requested_by)
-                if not member.active or member.role != "admin":
+                if not member or not member.active or member.role != "admin":
                     raise GenerationFailure("disabled", "管理员权限已变更，未保存审核意见")
                 if current.status == "processing" and current.attempts == attempt:
                     current.result, current.status, current.finished_at = result, "succeeded", now()
                     audit(
                         db,
                         member,
-                        "article.auxiliary_review_result",
-                        current.article_id,
+                        "digest.automatic_check" if current.digest_id else "article.auxiliary_review_result",
+                        current.digest_id or current.article_id,
                         {"task_id": task_id, "version": current.version, "issues": len(result["issues"])},
                     )
                     db.commit()
@@ -403,8 +424,11 @@ def review_tick():
                 status="failed", error_code="interrupted", error="审核执行中断，未自动重试", finished_at=now()
             )
         )
-        start = settings.editorial_review_start_at
-        if settings.editorial_review_enabled and start and settings.generation_enabled:
+        from .automatic_publication import enabled_policy, enqueue_digests
+
+        automatic = enabled_policy(db)
+        start = settings.editorial_review_start_at or (automatic.automatic_start_at if automatic else None)
+        if (settings.editorial_review_enabled or automatic) and start and settings.generation_enabled:
             start = start.replace(tzinfo=timezone.utc) if start.tzinfo is None else start
             generated = db.scalars(
                 select(GenerationTask)
@@ -424,7 +448,9 @@ def review_tick():
                 review = db.get(PublicationReview, article.id)
                 if article.status != "draft" or not member.active or member.role != "admin":
                     continue
-                if review and review.version == latest_version(db, article).number:
+                if review and (
+                    review.decision == "hold" or review.version == latest_version(db, article).number
+                ):
                     continue
                 try:
                     enqueue(db, article, member)
@@ -454,6 +480,7 @@ def review_tick():
                                 attempts=0,
                             )
                         )
+        enqueue_digests(db)
         db.commit()
         pending = list(
             db.scalars(select(EditorialReviewTask.id).where(EditorialReviewTask.status == "queued"))

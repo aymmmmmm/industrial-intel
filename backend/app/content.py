@@ -111,7 +111,7 @@ def article_data(db, article, version):
     }
 
 
-def publish_version(db, article, version, member, at):
+def publish_version(db, article, version, member, at, *, automatic_review_id=None):
     """Apply a checked publication within the caller's transaction."""
     checks = publication_checks(db, version.content)
     if checks["errors"]:
@@ -120,5 +120,15 @@ def publish_version(db, article, version, member, at):
         article.status, article.published_version = "published", version.number
         article.first_published_at = article.first_published_at or at
         article.updated_at = at
-        audit(db, member, "article.publish", article.id,
-              {"version": version.number, "evidence_reviewed": True})
+        audit(
+            db,
+            member,
+            "article.publish",
+            article.id,
+            {
+                "version": version.number,
+                "evidence_reviewed": automatic_review_id is None,
+                "review_mode": "automatic" if automatic_review_id else "manual",
+                "review_task_id": automatic_review_id,
+            },
+        )

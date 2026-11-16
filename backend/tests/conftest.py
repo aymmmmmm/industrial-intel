@@ -27,6 +27,7 @@ def env(tmp_path, monkeypatch):
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(settings, "data_dir", tmp_path / "files")
     monkeypatch.setattr(settings, "generation_provider", "codex")
+    monkeypatch.setattr(settings, "editorial_review_enabled", False)
     monkeypatch.setattr(worker, "SessionLocal", sessions)
     monkeypatch.setattr(worker, "dispatch", lambda _: True)
     with sessions() as db:
