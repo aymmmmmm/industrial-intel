@@ -111,6 +111,14 @@ def article_review(db, article, version, human_review):
     )
 
 
+DAILY_REVIEW_RULES = """
+日报的 generation_warnings 是生成阶段留下的核对线索。逐条对照正文和来源，并独立核对其余内容。
+正文已准确交代厂商自述、验证范围、样本限制或原始日期时，无须将这些限制列为问题。
+只将正文仍存在的具体错误、缺失限制、证据不足或会造成误读的表述列入 issues。
+如果正文已恰当处理所有线索且未发现其他具体问题，issues 返回空列表。
+"""
+
+
 def digest_snapshot(db, issue, version):
     task = db.get(DigestTask, version.task_id)
     checks = digests.source_checks(db, task.source_snapshot)
@@ -151,6 +159,10 @@ def digest_snapshot(db, issue, version):
         "documents": list(documents.values()),
         "citations": evidence,
     }
+    if issue.kind == "daily":
+        warnings = (task.validation or {}).get("generation_warnings")
+        if warnings:
+            value["generation_warnings"] = warnings
     if len(generation.serialize(value)) > settings.digest_max_source_chars:
         raise GenerationFailure("source_too_long", "汇总检查输入超过上限，留待人工核对；未截断资料")
     return value
@@ -179,8 +191,10 @@ def digest_scope(db, issue, version):
     if task.status != "succeeded":
         return task.error or "生成尚未通过检查"
     warnings = (task.validation or {}).get("generation_warnings")
-    if warnings is None or warnings:
-        return "生成存在待核对事项：" + "；".join(warnings or ["缺少生成检查记录"])
+    if not isinstance(warnings, list) or any(not isinstance(warning, str) for warning in warnings):
+        return "缺少有效的生成检查记录，留待审核"
+    if issue.kind == "weekly" and warnings:
+        return "生成存在待核对事项：" + "；".join(warnings)
     return ""
 
 
@@ -238,7 +252,8 @@ def enqueue_digests(db):
             model=settings.generation_model,
             reasoning_effort=settings.generation_effort,
             prompt=PROMPT
-            + "\n这是日报或周报的发布前检查，只输出审核 JSON，不生成新正文。核对汇总窗口、引用的文章版本、主题覆盖、日期与比较口径。",
+            + "\n这是日报或周报的发布前检查，只输出审核 JSON，不生成新正文。核对汇总窗口、引用的文章版本、主题覆盖、日期与比较口径。"
+            + (DAILY_REVIEW_RULES if issue.kind == "daily" else ""),
             output_schema=ReviewOutput.model_json_schema(),
             source_snapshot={},
         )

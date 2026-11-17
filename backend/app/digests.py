@@ -20,6 +20,12 @@ from .schemas import Section, StrictModel
 TZ = ZoneInfo("Asia/Shanghai")
 Kind = Literal["daily", "weekly"]
 PROMPT_VERSION = "industrial-digest-v2"
+DAILY_PROMPT_VERSION = "industrial-digest-v3"
+DAILY_WARNINGS_INSTRUCTIONS = (
+    "\n日报的 warnings 只记录正文中仍未解决的具体问题。"
+    "厂商自述、实验条件、证据范围和原始日期已在正文说明时，无需重复列入 warnings。"
+    "没有待核对问题时，warnings 返回空列表。\n"
+)
 PROMPT = """你是工业情报编辑。仅根据 source_json 中经审核发布的文章版本和附带证据，生成团队中文情报汇总草稿。
 按文章在应用内首次审核发布的时间收录，原始来源日期必须保留，不把补录时间说成新闻发生时间。
 严格按 window_start 至 window_end 的实际窗口总结。edition=interim 时是截至当前的阶段汇总，标题必须标注“阶段摘要”或“周中汇总”以及截止日期和北京时间，不写成本周全部进展或已完成整周。
@@ -328,7 +334,10 @@ def new_task(db, issue, member, automatic=False):
     source["edition"] = issue.edition or "scheduled"
     if source["articles"] and not settings.generation_enabled:
         raise HTTPException(503, "模型生成尚未启用")
-    prompt = PROMPT + "\n<source_json>\n" + generation.serialize(source) + "\n</source_json>\n"
+    instructions = PROMPT
+    if issue.kind == "daily":
+        instructions += DAILY_WARNINGS_INSTRUCTIONS
+    prompt = instructions + "\n<source_json>\n" + generation.serialize(source) + "\n</source_json>\n"
     task = DigestTask(
         issue_id=issue.id,
         requested_by=member.id,
@@ -337,7 +346,7 @@ def new_task(db, issue, member, automatic=False):
         provider=settings.generation_provider,
         model=settings.generation_model,
         reasoning_effort=settings.generation_effort,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=DAILY_PROMPT_VERSION if issue.kind == "daily" else PROMPT_VERSION,
         source_hash=generation.prompt_hash(generation.serialize(source)),
         source_snapshot=source,
         prompt_hash=generation.prompt_hash(prompt),

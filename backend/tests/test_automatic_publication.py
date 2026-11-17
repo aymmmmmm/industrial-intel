@@ -151,10 +151,14 @@ def test_article_exceptions_never_auto_publish(parsed, case):
         assert db.get(Article, a.id).status == "draft"
 
 
-def ready_digest(published, monkeypatch, kind="daily"):
+def ready_digest(published, monkeypatch, kind="daily", generation_warnings=()):
     client, sessions, ids, aid, _ = published
     issue = create(published)
-    execute(published, issue, monkeypatch)
+
+    def add_warnings(output):
+        output["warnings"] = list(generation_warnings)
+
+    execute(published, issue, monkeypatch, mutation=add_warnings)
     with sessions() as db:
         obj = db.get(DigestIssue, issue["id"])
         obj.kind = kind
@@ -169,13 +173,16 @@ def ready_digest(published, monkeypatch, kind="daily"):
     return issue, cid
 
 
-def pass_digest(sessions, cid, monkeypatch):
+def pass_digest(sessions, cid, monkeypatch, generation_warnings=()):
     def model(binary, directory, *_):
         import json
 
         source = json.loads((directory / "source.json").read_text())
         assert source["digest_sources"]["articles"] and source["documents"]
         assert source["documents"][0]["coverage"] == "cited_blocks"
+        assert source.get("generation_warnings", []) == list(generation_warnings)
+        if generation_warnings:
+            assert "正文已准确交代" in (directory / "prompt.txt").read_text()
         return clean_result(source), {"input_tokens": 100}
 
     monkeypatch.setattr(aux, "run_codex", model)
@@ -187,10 +194,11 @@ def pass_digest(sessions, cid, monkeypatch):
 @pytest.mark.parametrize("kind", ["daily", "weekly"])
 def test_digest_generate_check_publish_and_no_duplicate_notification(published, monkeypatch, kind):
     client, sessions, _, aid, _ = published
-    issue, cid = ready_digest(published, monkeypatch, kind)
+    warnings = ["结论适用于文中工况，正文已交代适用范围。"] if kind == "daily" else []
+    issue, cid = ready_digest(published, monkeypatch, kind, generation_warnings=warnings)
     with sessions() as db:
         assert auto.publish_digests(db, now()) == []
-    pass_digest(sessions, cid, monkeypatch)
+    pass_digest(sessions, cid, monkeypatch, generation_warnings=warnings)
     calls = []
     from app import notifications
 
@@ -217,7 +225,8 @@ def test_digest_generate_check_publish_and_no_duplicate_notification(published, 
         "hold",
         "failed",
         "missing_coverage",
-        "generation_warning",
+        "missing_generation_checks",
+        "new_generation_warning",
         "manual",
         "historical",
         "paused",
@@ -252,7 +261,9 @@ def test_digest_exceptions_remain_drafts(published, monkeypatch, case):
             check.status, check.error = "failed", "模型输出截断"
         elif case == "missing_coverage":
             check.result = dict(check.result, reviewed_articles=[])
-        elif case == "generation_warning":
+        elif case == "missing_generation_checks":
+            task.validation = None
+        elif case == "new_generation_warning":
             task.validation = dict(task.validation, generation_warnings=["口径待核对"])
         elif case == "manual":
             task.automatic = False
@@ -265,6 +276,66 @@ def test_digest_exceptions_remain_drafts(published, monkeypatch, case):
         state = auto.digest_state(db, obj, digests.latest_version(db, obj))
         assert state["reason"] and not state["ready"]
         assert obj.status == "draft"
+
+
+def test_daily_generation_warning_confirmed_by_independent_review_stays_draft(published, monkeypatch):
+    import json
+
+    _, sessions, _, _, _ = published
+    warning = "核对概览中的样本范围"
+    issue, cid = ready_digest(published, monkeypatch, generation_warnings=[warning])
+
+    def model(binary, directory, *_):
+        source = json.loads((directory / "source.json").read_text())
+        assert source["generation_warnings"] == [warning]
+        result = clean_result(source)
+        doc = source["documents"][0]
+        ref = source["citations"][0]
+        result["issues"] = [
+            {
+                "severity": "warning",
+                "section": "summary",
+                "claim": source["article"]["lead"],
+                "explanation": "正文概览遗漏关键样本条件",
+                "suggested_change": "补充原文中的样本条件",
+                "evidence": [
+                    {
+                        "document_version_id": doc["document_version_id"],
+                        "block_id": ref["block_id"],
+                        "quote": ref["quote"],
+                    }
+                ],
+            }
+        ]
+        return result, {}
+
+    monkeypatch.setattr(aux, "run_codex", model)
+    aux.run_review.run(cid)
+    with sessions() as db:
+        assert db.get(EditorialReviewTask, cid).status == "succeeded"
+        obj = db.get(DigestIssue, issue["id"])
+        assert auto.publish_digests(db, now()) == []
+        assert obj.status == "draft"
+        assert (
+            auto.digest_state(db, obj, digests.latest_version(db, obj))["reason"]
+            == "正文概览遗漏关键样本条件"
+        )
+
+
+def test_weekly_generation_warning_remains_blocked(published, monkeypatch):
+    _, sessions, _, _, _ = published
+    issue, cid = ready_digest(published, monkeypatch, kind="weekly")
+    pass_digest(sessions, cid, monkeypatch)
+    with sessions() as db:
+        task = db.get(DigestTask, issue["task"]["id"])
+        task.validation = dict(task.validation, generation_warnings=["周报口径待核对"])
+        db.flush()
+        assert auto.publish_digests(db, now()) == []
+        obj = db.get(DigestIssue, issue["id"])
+        assert (
+            auto.digest_state(db, obj, digests.latest_version(db, obj))["reason"]
+            == "生成存在待核对事项：周报口径待核对"
+        )
 
 
 def test_policy_is_admin_only_and_resume_keeps_start(admin):
