@@ -23,7 +23,7 @@ let sequence = 0;
 Component({
   data: {
     ...statusData,
-    mode: "daily",
+    mode: "latest",
     category: "",
     categories,
     items: [] as Article[],

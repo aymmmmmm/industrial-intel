@@ -35,6 +35,7 @@ celery = Celery(
     include=[
         "app.collection_worker",
         "app.digest_worker",
+        "app.figure_worker",
         "app.notifications",
         "app.discovery",
         "app.publication",
@@ -46,6 +47,9 @@ celery.conf.update(
         "auxiliary-review": {"task": "industrial_intel.auxiliary_review_tick", "schedule": 60.0},
         "article-publication": {"task": "industrial_intel.publication_tick", "schedule": 60.0},
         "notification-delivery": {"task": "industrial_intel.notification_tick", "schedule": 60.0},
+        "article-figures": {
+            "task": "industrial_intel.article_figures_tick", "schedule": 300.0, "options": {"expires": 290}
+        },
         "source-discovery": {"task": "industrial_intel.discovery_tick", "schedule": 300.0},
         "fixed-source-checks": {"task": "industrial_intel.collection_tick", "schedule": 60.0},
         "digest-periods": {"task": "industrial_intel.digest_tick", "schedule": 60.0},

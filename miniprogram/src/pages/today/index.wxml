@@ -4,21 +4,12 @@
     >{{overview.total}} 篇已发布 · {{overview.unread}} 篇未读</view
   ></view
 >
-<view class="tabs"
-  ><button
-    class="tab {{mode === 'daily' ? 'active' : ''}}"
-    data-id="daily"
-    bindtap="changeMode"
-  >
-    每日摘要</button
-  ><button
-    class="tab {{mode === 'latest' ? 'active' : ''}}"
-    data-id="latest"
-    bindtap="changeMode"
-  >
-    最新
-  </button></view
->
+<view class="tabs">
+  <button class="tab {{mode === 'latest' ? 'active' : ''}}"
+    data-id="latest" bindtap="changeMode">最新文章</button>
+  <button class="tab {{mode === 'daily' ? 'active' : ''}}"
+    data-id="daily" bindtap="changeMode">每日摘要</button>
+</view>
 <page-state
   loading="{{loading}}"
   has-content="{{hasContent}}"

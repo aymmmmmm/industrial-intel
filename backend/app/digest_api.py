@@ -10,7 +10,8 @@ from .codex_provider import GenerationFailure
 from .config import settings
 from .content import audit
 from .db import get_db
-from .models import DigestIssue, DigestSchedule, DigestTask, Member, now
+from .reader_figures import reader_figures
+from .models import Article, DigestIssue, DigestSchedule, DigestTask, Member, now
 from .schemas import PublishInput, RevisionInput
 
 router = APIRouter()
@@ -258,7 +259,27 @@ def withdraw(
 def member_detail(
     issue_id: str, _member: Member | None = Depends(optional_member), db: Session = Depends(get_db)
 ):
-    return digests.issue_data(db, get_issue(db, issue_id), public=True)
+    result = digests.issue_data(db, get_issue(db, issue_id), public=True)
+    sources = result["sources"]
+    current = dict(
+        db.execute(
+            select(Article.id, Article.published_version).where(
+                Article.status == "published", Article.id.in_([s["id"] for s in sources])
+            )
+        ).all()
+    )
+    result["sources"] = [
+        {
+            **source,
+            **reader_figures(
+                source["id"], dict.fromkeys(e["document_version_id"] for e in source["sources"])
+            ),
+        }
+        if current.get(source["id"]) == source["version"]
+        else source
+        for source in sources
+    ]
+    return result
 
 
 @router.get("/api/digests")

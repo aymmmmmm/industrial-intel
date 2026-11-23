@@ -57,6 +57,52 @@
     }
   },
   {
+    "name": "TrendMiner 工业分析软件产品公告",
+    "enabled": true,
+    "config": {
+      "url": "https://www.trendminer.com/news",
+      "adapter": "html",
+      "link_selector": ".resource-item:has(.tag-resources:-soup-contains(\"Product News\")) a[href^=\"/news/\"]",
+      "allowed_path": "/news/",
+      "keywords": [],
+      "category": "analytics",
+      "publisher": "TrendMiner",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 2,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "杉岩数据工业质量分析",
+    "enabled": true,
+    "config": {
+      "url": "https://www.szsandstone.com/company-dynamics",
+      "adapter": "html",
+      "link_selector": "a.item[href^=\"/company-dynamics/\"]:has(h2), a.list[href^=\"/company-dynamics/\"]:has(h3)",
+      "allowed_path": "/company-dynamics/",
+      "keywords": [
+        "琢玉",
+        "质量分析",
+        "良率分析",
+        "根因分析",
+        "缺陷检测",
+        "质量追溯",
+        "工艺优化",
+        "IDM 新版本",
+        "IDM 升级"
+      ],
+      "category": "analytics",
+      "publisher": "杉岩数据",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 2,
+      "max_entries": 100
+    }
+  },
+  {
     "name": "Siemens 工业智能体",
     "enabled": true,
     "config": {

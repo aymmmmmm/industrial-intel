@@ -201,7 +201,7 @@ async function tapNode(node) {
     requests.find((r) => r.kind === "daily").id,
   );
   assert.equal(today.data.dailyItems.length, 3);
-  await tapByText(today, "最新");
+  await tapByText(today, "最新文章");
   assert.equal(today.data.mode, "latest");
   await tapByText(today, "振动与 PHM");
   await settle(() => !today.data.loading, "category filter");

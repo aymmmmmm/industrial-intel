@@ -1,0 +1,20 @@
+.thumb {
+  width: 144rpx;
+  height: 110rpx;
+  margin-left: 20rpx;
+}
+.thumb .photo { height: 100%; }
+.photo { display: block; width: 100%; }
+.figure { margin: 24rpx 0; }
+.caption { font-size: 27rpx; line-height: 1.6; }
+.credit { font-size: 24rpx; line-height: 1.6; color: #697586; }
+.source {
+  display: inline-block;
+  padding: 4rpx 0;
+  margin: 0 12rpx 0 0;
+  background: transparent;
+  color: #1f5fd6;
+  font-size: inherit;
+  line-height: inherit;
+}
+.source::after { border: 0; }

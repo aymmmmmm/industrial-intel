@@ -244,3 +244,12 @@ def test_verified_domestic_article_dates_not_updated_timestamp():
         )
         == "2026-11-04"
     )
+
+
+def test_trendminer_release_uses_article_text_inside_header():
+    url = "https://www.trendminer.com/news/release"
+    raw = b'<main><header><div class="news-item_press-release-body_content"><div class="w-richtext"><p>New release can compare batch performance across production periods.</p></div></div></header><p>Newsletter</p></main>'
+    result = parse_document(raw, "text/html", final_url=url)
+    assert [b["text"] for b in result["blocks"]] == ["New release can compare batch performance across production periods."]
+    with pytest.raises(ImportFailure, match="TrendMiner"):
+        parse_document(b"<main>Subscribe to a newsletter for latest updates.</main>", "text/html", final_url=url)

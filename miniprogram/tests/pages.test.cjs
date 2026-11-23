@@ -149,10 +149,10 @@ test("empty server data is rendered without prototype sample counts", async () =
     );
   const today = mount("today");
   await today.instance.onShow();
-  assert.match(today.dom.textContent, /暂无已发布日报/);
-  assert.equal(today.data.total, 0);
-  today.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
   assert.match(today.dom.textContent, /暂无已发布文章/);
+  assert.equal(today.data.total, 0);
+  today.instance.changeMode({ currentTarget: { dataset: { id: "daily" } } });
+  assert.match(today.dom.textContent, /暂无已发布日报/);
   const weekly = mount("weekly");
   await weekly.instance.onShow();
   assert.match(weekly.dom.textContent, /暂无已发布周报/);
@@ -1014,4 +1014,204 @@ test("guest personal actions open login and preserve the reading screen", async 
   await t.instance.follow();
   assert.equal(navigation, "/pages/login/index");
   assert.equal(t.data.hasContent, true);
+});
+
+test("today lists all recent publications and preserves the daily source selection", async () => {
+  const section = { lead: "摘要", blocks: [] };
+  const entry = (id, category) => ({
+    id, version: 1, sources: [],
+    content: { title: id, category, summary: {}, reading: section, insight: section },
+  });
+  const articles = [entry("TPT", "phm"), entry("Seeq", "analytics")];
+  const date = "2026-11-23T09:15:00Z";
+  handler = (o) => {
+    if (o.url.endsWith("/overview")) return ok(o, {total: 2, unread: 2});
+    if (o.url.includes("/digests?")) return ok(o, {items: [{id: "d", window_start: date, window_end: date}]});
+    if (o.url.endsWith("/digests/d")) return ok(o, {
+      sources: [articles[1]], content: { themes: [{article_ids: ["Seeq"], reading: section, insight: section}] }
+    });
+    const items = o.url.includes("category=phm") ? [articles[0]] : articles;
+    ok(o, {items, total: items.length});
+  };
+  const page = mount("today");
+  await page.instance.onShow();
+  assert.equal(page.data.mode, "latest");
+  assert.match(page.dom.textContent, /Seeq/);
+  assert.match(page.dom.textContent, /TPT/);
+  assert.match(page.dom.textContent, /时序分析/);
+  await page.instance.changeCategory({currentTarget: {dataset: {id: "phm"}}});
+  assert.match(page.dom.textContent, /TPT/);
+  assert.doesNotMatch(page.dom.textContent, /Seeq/);
+  page.instance.changeMode({currentTarget: {dataset: {id: "daily"}}});
+  assert.match(page.dom.textContent, /Seeq/);
+  assert.doesNotMatch(page.dom.textContent, /TPT/);
+});
+
+test("versioned article figures share a same-origin request, credit the source and survive image failure", async () => {
+  const {readPhoto} = require("../dist/lib/source-photo");
+  const path = "/api/reader/articles/a/images/rev1/plot.png";
+  const source_url = "https://example.org/paper#figure1";
+  const photo = {url: path, source_url, caption: "振动频谱", attribution: "论文作者", license: "https://creativecommons.org/licenses/by/4.0/"};
+  const section = {lead: "研究结果", blocks: []};
+  const data = {
+    id: "a", version: 1, images: [photo], image_references: [{caption: "数据流程", source_url}],
+    content: {title: "频谱对照", category: "phm", summary: {}, reading: section, insight: section},
+    sources: [],
+  };
+  const requests = [];
+  let bytesRequest;
+  handler = (o) => {
+    requests.push(o);
+    if (o.responseType === "arraybuffer") bytesRequest = o;
+    else ok(o, data);
+  };
+  const previous = {create: wx.createBufferURL, revoke: wx.revokeBufferURL};
+  let revoked;
+  wx.createBufferURL = () => "wxblob://test-image";
+  wx.revokeBufferURL = (src) => { revoked = src; };
+  try {
+    const page = mount("article", {id: "a"});
+    await page.instance.onShow();
+    await simulate.sleep(5);
+    const pending = readPhoto(path);
+    assert.ok(bytesRequest);
+    assert.equal(bytesRequest.url, "http://127.0.0.1:8769" + path);
+    assert.equal(bytesRequest.header, undefined);
+    const bytes = new Uint8Array([1,2,3]).buffer;
+    ok(bytesRequest, bytes);
+    assert.equal(await pending, bytes);
+    assert.equal(await readPhoto(path), bytes);
+    assert.equal(requests.filter((r) => r.responseType === "arraybuffer").length, 1);
+    await simulate.sleep(5);
+    const image = page.querySelector(".source-photo");
+    assert.equal(image.data.src, "wxblob://test-image");
+    assert.match(page.dom.textContent, /振动频谱/);
+    assert.match(page.dom.textContent, /论文作者/);
+    assert.match(page.dom.textContent, /CC BY 4.0/);
+    assert.doesNotMatch(page.dom.textContent, /creativecommons.org/);
+    assert.equal(image.data.licenseUrl, photo.license);
+    image.instance.copyImageSource({currentTarget: {dataset: {url: image.data.licenseUrl}}});
+    assert.equal(navigation, photo.license);
+    assert.match(page.dom.textContent, /数据流程/);
+    image.instance.copyImageSource({currentTarget: {dataset: {url: source_url}}});
+    assert.equal(navigation, source_url);
+    image.instance.imageError({currentTarget: {dataset: {src: image.data.src}}});
+    assert.equal(revoked, "wxblob://test-image");
+    assert.equal(image.querySelectorAll(".photo").length, 0);
+    assert.match(page.dom.textContent, /研究结果/);
+    const before = requests.length;
+    for (const invalid of ["https://other.org/image.png", "/api/reader/articles/a/images/v/../evil.png"]) {
+      await assert.rejects(readPhoto(invalid), /无效图片地址/);
+    }
+    assert.equal(requests.length, before);
+  } finally {
+    wx.createBufferURL = previous.create;
+    wx.revokeBufferURL = previous.revoke;
+  }
+});
+
+test("article thumbnails load near the viewport and release image memory off screen", async () => {
+  const photo = {
+    url: "/api/reader/articles/b/images/v1/diagram.jpg",
+    caption: "研究流程", source_url: "https://example.org/paper",
+  };
+  const old = {observer: wx.createIntersectionObserver, create: wx.createBufferURL, revoke: wx.revokeBufferURL};
+  let onIntersect, requestCount = 0, urlCount = 0;
+  const revoked = [];
+  wx.createIntersectionObserver = () => ({
+    relativeToViewport() { return this; },
+    observe(selector, callback) { onIntersect = callback; },
+    disconnect() {},
+  });
+  wx.createBufferURL = () => "wxblob://thumb-" + (++urlCount);
+  wx.revokeBufferURL = (url) => revoked.push(url);
+  handler = (o) => {
+    requestCount++;
+    ok(o, new Uint8Array([10]).buffer);
+  };
+  const component = simulate.render(simulate.load(root + "/components/source-photo/index", {rootPath: root}), {photo, compact: true});
+  try {
+    component.attach(document.body);
+    await simulate.sleep(5);
+    assert.equal(requestCount, 0);
+    onIntersect({intersectionRatio: 1});
+    await simulate.sleep(5);
+    assert.equal(component.data.src, "wxblob://thumb-1");
+    onIntersect({intersectionRatio: 0});
+    assert.equal(component.data.src, "");
+    assert.deepEqual(revoked, ["wxblob://thumb-1"]);
+    onIntersect({intersectionRatio: 1});
+    await simulate.sleep(5);
+    assert.equal(component.data.src, "wxblob://thumb-2");
+    assert.equal(requestCount, 1);
+  } finally {
+    component.detach();
+    wx.createIntersectionObserver = old.observer;
+    wx.createBufferURL = old.create;
+    wx.revokeBufferURL = old.revoke;
+  }
+});
+
+test("a report article opens with the figure belonging to its frozen source", async () => {
+  const section = {lead: "结论", blocks: []};
+  const content = {title: "日报引用版本", category: "analytics", summary: {}, reading: section, insight: section};
+  const image = (doc) => ({
+    url: "/api/reader/articles/report-a/images/" + doc + "/chart.png",
+    caption: doc, attribution: "发布机构", source_url: "https://example.org/" + doc,
+  });
+  const frozen = {id: "report-a", version: 1, sources: [], images: [image("included")], content};
+  const current = {...frozen, version: 2, images: [image("updated")]};
+  const seen = [];
+  handler = (o) => {
+    if (o.responseType === "arraybuffer") {
+      seen.push(o.url);
+      return o.fail({});
+    }
+    ok(o, o.url.includes("/digests/") ? {sources: [frozen]} : current);
+  };
+  const page = mount("article", {id: "report-a", report: "daily"});
+  await page.instance.onShow();
+  await simulate.sleep(5);
+  assert.deepEqual(page.data.value.images, frozen.images);
+  assert.deepEqual(seen, ["http://127.0.0.1:8769" + frozen.images[0].url]);
+  assert.match(page.dom.textContent, /复制原图出处/);
+  assert.doesNotMatch(page.dom.textContent, /updated/);
+  frozen.images = [];
+  const fresh = mount("article", {id: "report-a", report: "later-digest"});
+  await fresh.instance.onShow();
+  await simulate.sleep(5);
+  assert.equal(fresh.querySelectorAll(".source-photo").length, 0);
+});
+
+test("cards show the supplied article diagram when a source image is absent or unavailable", async (t) => {
+  const original = wx.createIntersectionObserver;
+  wx.createIntersectionObserver = () => ({
+    relativeToViewport() { return this; },
+    observe(selector, callback) { callback({intersectionRatio: 1}); },
+    disconnect() {},
+  });
+  t.after(() => { wx.createIntersectionObserver = original; });
+  const component = simulate.load(root + "/components/article-card/index", {rootPath: root});
+  const entry = {
+    id: "preview-a", content: {title: "工业分析方法", summary: {}},
+    diagram_preview: {from: "异常测点", label: "定位", to: "设备"},
+  };
+  const card = simulate.render(component, {article: entry});
+  card.attach(document.body);
+  mounted.push(card);
+  assert.match(card.dom.textContent, /文章图解/);
+  assert.match(card.dom.textContent, /异常测点\s*定位\s*设备/);
+  const photo = {url: "/api/reader/articles/preview-a/images/version/illustration.jpg", caption: "截图"};
+  let pending;
+  handler = (o) => { pending = o; };
+  card.setData({article: {...entry, images: [photo]}});
+  await simulate.sleep(5);
+  assert.equal(card.querySelectorAll(".diagram-preview").length, 0);
+  pending.fail({});
+  await simulate.sleep(5);
+  assert.equal(card.data.failedImageUrl, photo.url);
+  assert.match(card.dom.textContent, /文章图解/);
+  card.setData({article: {...entry, diagram_preview: null}});
+  assert.doesNotMatch(card.dom.textContent, /文章图解/);
+  assert.match(card.dom.textContent, /工业分析方法/);
 });

@@ -15,7 +15,23 @@
     >{{article.displayDate}} · {{article.content.publisher ||
     '机构未注明'}}</view
   >
-  <view class="title">{{article.content.title}}</view>
+  <view class="headline">
+    <view class="title">{{article.content.title}}</view>
+    <source-photo wx:if="{{article.images.length && article.images[0].url !== failedImageUrl}}"
+      photo="{{article.images[0]}}" compact bindunavailable="imageUnavailable" />
+  </view>
+  <view wx:if="{{(!article.images.length || article.images[0].url === failedImageUrl) && article.diagram_preview}}"
+    class="diagram-preview">
+    <view class="diagram-label">文章图解</view>
+    <view class="diagram-path">
+      <view class="node">{{article.diagram_preview.from}}</view>
+      <view class="relation">
+        <text>{{article.diagram_preview.label}}</text>
+        <view class="arrow" />
+      </view>
+      <view class="node">{{article.diagram_preview.to}}</view>
+    </view>
+  </view>
   <view class="brief"
     ><text class="label">解读</text
     ><text>{{article.content.summary.reading}}</text></view

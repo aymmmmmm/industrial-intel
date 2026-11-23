@@ -5,9 +5,12 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .article_images import cached_image_path
+from .reader_figures import document_ids_by_article, reader_figures
 from .auth import optional_member, require_member
 from .config import PROJECT_ROOT
 from .content import article_data
@@ -118,6 +121,18 @@ def state_data(state):
     return {"read_at": state.read_at if state else None, "favorite": bool(state and state.favorite_at)}
 
 
+def diagram_preview(content):
+    for section in ("reading", "insight"):
+        diagram = content.get(section, {}).get("diagram")
+        if not diagram:
+            continue
+        nodes = {n["id"]: n["label"] for n in diagram["nodes"]}
+        for edge in diagram["edges"]:
+            if edge["basis"] == "reported":
+                return {"from": nodes[edge["from"]], "to": nodes[edge["to"]], "label": edge["label"]}
+    return None
+
+
 def card(article, version, state=None):
     c = version.content
     return {
@@ -168,7 +183,15 @@ def articles(
             key=lambda r: (getattr(r[2], "favorite_at" if collection == "favorites" else "read_at"), r[0].id),
             reverse=True,
         )
-    return {"items": [card(*r) for r in rows[offset : offset + limit]], "total": len(rows)}
+    page = rows[offset : offset + limit]
+    doc_ids = document_ids_by_article(db, [version for _, version, _ in page])
+    items = []
+    for article, version, state in page:
+        item = card(article, version, state)
+        item["images"] = reader_figures(article.id, doc_ids[article.id])["images"][:1]
+        item["diagram_preview"] = None if item["images"] else diagram_preview(version.content)
+        items.append(item)
+    return {"items": items, "total": len(rows)}
 
 
 @router.get("/overview")
@@ -196,8 +219,23 @@ def overview(member: Member | None = Depends(optional_member), db: Session = Dep
 @router.get("/articles/{article_id}")
 def detail(article_id: str, member: Member | None = Depends(optional_member), db: Session = Depends(get_db)):
     result = article_data(db, *published(db, article_id))
+    document_ids = list(dict.fromkeys(source["document_version_id"] for source in result["sources"]))
+    result.update(reader_figures(article_id, document_ids))
     result.update(state_data(db.get(ReaderArticleState, (member.id, article_id)) if member else None))
     return result
+
+
+@router.get("/articles/{article_id}/images/{version_id}/{key}")
+def article_image(article_id: str, version_id: str, key: str, db: Session = Depends(get_db)):
+    _, version = published(db, article_id)
+    if version_id not in document_ids_by_article(db, [version])[article_id]:
+        raise HTTPException(404, "配图不存在")
+    path = cached_image_path(version_id, key)
+    if not path:
+        raise HTTPException(404, "配图不存在")
+    return FileResponse(
+        path, headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
+    )
 
 
 @router.put("/articles/{article_id}/state")

@@ -1,0 +1,529 @@
+"""Collect attributed figures from an archived article, independently of publication."""
+
+import base64
+import binascii
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import quote, urljoin, urlsplit
+from xml.etree import ElementTree
+
+from bs4 import BeautifulSoup
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from .config import PROJECT_ROOT, settings
+from .extraction import ImportFailure, canonical_url, download
+
+FIGURE_REVISION = 2
+MAX_IMAGES = 2
+MAX_BYTES = 1_500_000
+RASTER_MEDIA = frozenset({"image/png", "image/jpeg", "image/webp"})
+HTML_MEDIA = frozenset({"text/html", "application/xhtml+xml"})
+KEY = re.compile(r"[a-f0-9]{64}\.(?:png|jpg)")
+ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+FIGURE = re.compile(r"^(?:Figure|Fig\.)\s*\d+[a-z]?[.:]\s*\S", re.I)
+DECORATIVE = re.compile(
+    r"logo|avatar|portrait|headshot|author[-_ ]photo|thumbnail|banner|tracking|pixel|sponsor|award|qr[-_ ]?code|微信扫码|二维码|头像|海报|页眉|封面",
+    re.I,
+)
+TECHNICAL = re.compile(
+    r"架构|界面|曲线|算法|流程|诊断|仪表板|数据流|实验|预测|对比|architecture|workflow|dashboard|screenshot|comparison|framework|performance|pipeline|diagram",
+    re.I,
+)
+THIRD_PARTY = re.compile(
+    r"courtesy|reproduc|reprint|adapted|modified from|taken from|obtained from|after\s+\w+\s+et al|used with|permission|copyright|©|source\s*[:：]|credit\s*[:：]|\[\d+(?:[,–-]\d+)*\]|来源[：:]|转载|授权使用",
+    re.I,
+)
+
+
+def _clean(value):
+    return " ".join(str(value or "").split())
+
+
+def _root():
+    return settings.data_dir / "article-images"
+
+
+def _atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        try:
+            output.write(data)
+            output.close()
+            os.replace(output.name, path)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+
+
+def read_document_images(version_id):
+    missing = {"status": "missing", "images": [], "links": []}
+    if not ID.fullmatch(version_id):
+        return missing
+    try:
+        return json.loads((_root() / "documents" / (version_id + ".json")).read_text())
+    except FileNotFoundError:
+        return missing
+
+
+def cached_image_path(version_id, key):
+    if not KEY.fullmatch(key):
+        return None
+    if any(row["key"] == key for row in read_document_images(version_id)["images"]):
+        path = _root() / "files" / key
+        if path.is_file():
+            return path
+    return None
+
+
+def _store(raw):
+    try:
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
+            w, h = image.size
+            if w < 220 or h < 100 or max(w / h, h / w) > 7 or w * h > 20_000_000 or image.is_animated:
+                return None
+            image.thumbnail((2000, 2000))
+            image = ImageOps.exif_transpose(image)
+            canvas = Image.new("RGB", image.size, "white")
+            if "A" in image.getbands() or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                canvas.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                canvas.paste(image.convert("RGB"))
+            output = io.BytesIO()
+            canvas.save(output, "PNG")
+            ext = "png"
+            if output.tell() > MAX_BYTES:
+                output = io.BytesIO()
+                canvas.save(output, "JPEG", quality=82)
+                ext = "jpg"
+            data = output.getvalue()
+            if len(data) > MAX_BYTES:
+                return None
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return None
+    key = hashlib.sha256(data).hexdigest() + "." + ext
+    path = _root() / "files" / key
+    if not path.is_file():
+        _atomic(path, data)
+    return key
+
+
+def _license_url(href):
+    parts = urlsplit(href)
+    if parts.scheme not in {"http", "https"} or parts.netloc.lower() not in {
+        "creativecommons.org",
+        "www.creativecommons.org",
+    }:
+        return ""
+    path = parts.path.rstrip("/")
+    if re.fullmatch(r"/licenses/by/(?:[234]\.0(?:/us)?|2\.5)|/publicdomain/zero/1\.0", path):
+        return "https://creativecommons.org" + path + "/"
+    return ""
+
+
+def _credits(soup):
+    tags = soup.select('meta[name="citation_author"], meta[name="author"], [class~="ltx_personname"]')
+    return "; ".join(dict.fromkeys(_clean(t.get("content") or t.get_text(" ", strip=True)) for t in tags))
+
+
+@lru_cache(maxsize=1)
+def _selection():
+    path = PROJECT_ROOT / "skills" / "article-figures" / "selection.json"
+    terms = json.loads(path.read_text())
+    return tuple(t.casefold() for t in terms["prefer"]), tuple(t.casefold() for t in terms["exclude"])
+
+
+def _rank(caption, title):
+    prefer, exclude = _selection()
+    label = caption.casefold()
+    if any(term in label for term in exclude) or DECORATIVE.search(caption):
+        return -1
+    title = title.casefold()
+    overlap = {
+        word
+        for word in re.findall(r"[a-z][a-z0-9-]{3,}", title)
+        if word not in {"with", "from", "using", "this", "that", "based", "analysis", "study"}
+        and word in label
+    }
+    technical = [term for term in prefer if term in label]
+    return (
+        int(bool(FIGURE.match(caption)))
+        + 2 * min(4, len(overlap))
+        + sum(1 + int(term in title) for term in technical)
+    )
+
+
+def _caption_text(tag):
+    for node in tag.select("annotation, annotation-xml, script, style, [hidden]"):
+        node.decompose()
+    for math in tag.select("math"):
+        value = math.get_text("", strip=True)
+        if value:
+            math.replace_with(value)
+    return re.sub(r"\s+([,:;.)])", r"\1", _clean(tag.get_text(" ", strip=True)))
+
+
+def _html_figures(soup, url):
+    scope = soup.select_one("article") or soup.select_one("main") or soup.select_one('[role="main"]')
+    if not scope:
+        return []
+    rows = []
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    for img in scope.select("img"):
+        if img.find_parent(["aside", "header", "footer", "nav"]):
+            continue
+        fig = img.find_parent("figure")
+        adjacent = img.find_next_sibling()
+        caption = fig.find("figcaption") if fig else (adjacent if adjacent and adjacent.name == "figcaption" else None)
+        label = _caption_text(caption) if caption else _clean(img.get("alt"))
+        src = img.get("data-src") or img.get("nitro-lazy-src") or img.get("src") or ""
+        if DECORATIVE.search(label + " " + src) or img.get("role") == "presentation":
+            continue
+        # Some CMS publish visible captions as a sibling paragraph in the image wrapper.
+        sibling = img.find_next_sibling(["p", "span", "small"])
+        visible_caption = bool(label and sibling and _clean(sibling.get_text(" ", strip=True)) == label)
+        anchor = (fig or img).get("id")
+        placeholder = not label or bool(
+            re.fullmatch(
+                r"(?:image|figure|img|photo|图片)(?:[ _.-]?\d+)?(?:\.(?:png|jpe?g|webp))?", label, re.I
+            )
+        )
+        if not caption and not visible_caption and placeholder:
+            heading = img.find_previous(["h2", "h3", "h4"])
+            if not (heading and scope in heading.parents and img.find_parent(["p", "figure"]) and src):
+                continue
+            section = _clean(heading.get_text(" ", strip=True))
+            if not section or section.casefold() in {
+                "contents",
+                "related articles",
+                "目录",
+                "相关文章",
+                "参考文献",
+            }:
+                continue
+            label = f"原文《{section}》一节配图"
+            anchor = anchor or heading.get("id")
+        elif not (caption or visible_caption or TECHNICAL.search(label)):
+            continue
+        if not src and not (anchor and caption and FIGURE.match(label)):
+            continue
+        score = _rank(label, title)
+        if score < 0 or len(label) < 6:
+            continue
+        source_url = url + ("#" + quote(anchor, safe="") if anchor else "")
+        scoped = fig.select_one('[rel~="license"][href]') if fig else None
+        img_url = ""
+        if src and not src.startswith("data:"):
+            try:
+                img_url = canonical_url(urljoin(url, src))
+            except ImportFailure:
+                continue
+        if any(row["asset"] == img_url and (img_url or row["source_url"] == source_url) for row in rows):
+            continue
+        rows.append(
+            {
+                "score": score,
+                "caption": label,
+                "source_url": source_url,
+                "asset": img_url,
+                "figure_license": scoped.get("href") if scoped else None,
+                "ambiguous": bool(fig and len(fig.select("img")) > 1),
+            }
+        )
+    return sorted(rows, key=lambda row: row["score"], reverse=True)[:8]
+
+
+def _arxiv_abstract(url, soup):
+    parts = urlsplit(url)
+    article = re.fullmatch(r"/html/(\d{4}\.\d{4,5})(v\d+)?/?", parts.path)
+    if parts.netloc != "arxiv.org" or parts.scheme != "https" or not article:
+        return None
+    for a in soup.select('a[href^="/abs/"]'):
+        path = a.get("href", "")
+        if re.fullmatch("/abs/" + re.escape(article[1]) + r"v\d+", path) and (
+            not article[2] or path.endswith(article[2])
+        ):
+            return "https://arxiv.org" + path
+    return None
+
+
+def _fetch(url, origin, accepted, deadline, limit):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ImportFailure("配图处理超时")
+    return download(url, origin=origin, accepted_media=accepted, max_bytes=limit, timeout=min(4, remaining))[
+        0
+    ]
+
+
+def _remember(result, row, key=None, creator="", license_url=""):
+    ref = {"caption": row["caption"][:600], "source_url": row["source_url"]}
+    if ref not in result["links"] and len(result["links"]) < 4:
+        result["links"].append(ref)
+    if key and all(image["key"] != key for image in result["images"]):
+        result["images"].append({**ref, "key": key, "attribution": creator, "license": license_url})
+
+
+def _html(raw, url, deadline, result):
+    soup = BeautifulSoup(raw, "html.parser")
+    rows = _html_figures(soup, url)
+    if not rows:
+        return
+    origin = urlsplit(url).netloc
+    credit = _credits(soup)
+    doc_license = soup.select_one('head link[rel~="license"][href]')
+    rights = _license_url(doc_license["href"]) if doc_license else ""
+    abstract = _arxiv_abstract(url, soup)
+    if not rights and abstract:
+        try:
+            abstract_html = BeautifulSoup(
+                _fetch(abstract, origin, HTML_MEDIA, deadline, 1_000_000), "html.parser"
+            )
+            license_tag = abstract_html.select_one(".abs-license a[href]")
+            identity = abstract_html.select_one('meta[property="og:url"][content]')
+            if identity and identity["content"] == abstract and license_tag:
+                rights = _license_url(license_tag["href"])
+                credit = _credits(abstract_html) or credit
+        except ImportFailure as err:
+            if not any(t in str(err) for t in ("HTTP 404", "HTTP 403", "离开原文", "保留地址")):
+                result.update(retry=True, reason=str(err)[:160])
+    for row in rows:
+        _remember(result, row)
+        license_url = _license_url(row["figure_license"]) if row["figure_license"] is not None else rights
+        if (
+            not license_url
+            or not credit
+            or row["ambiguous"]
+            or THIRD_PARTY.search(row["caption"])
+            or urlsplit(row["asset"]).netloc != origin
+            or urlsplit(row["asset"]).scheme != "https"
+        ):
+            continue
+        try:
+            key = _store(_fetch(row["asset"], origin, RASTER_MEDIA, deadline, 5_000_000))
+        except ImportFailure as err:
+            if not any(
+                t in str(err)
+                for t in ("HTTP 404", "HTTP 403", "内容类型", "大小限制", "离开原文", "保留地址")
+            ):
+                result.update(retry=True, reason=str(err)[:160])
+            continue
+        if key:
+            _remember(result, row, key, credit, license_url)
+        if len(result["images"]) >= MAX_IMAGES:
+            break
+
+
+def _pdf_pages(path, first, last, *, images, deadline):
+    converter = shutil.which("pdftohtml")
+    limiter = shutil.which("prlimit")
+    if not converter or not limiter:
+        raise OSError("PDF 配图处理需要 pdftohtml 和 prlimit")
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("PDF 配图处理超时")
+    args = [
+        limiter,
+        "--as=536870912",
+        "--fsize=20000000",
+        "--cpu=8",
+        "--",
+        converter,
+        "-q",
+        "-xml",
+        "-zoom",
+        "1",
+        "-f",
+        str(first),
+        "-l",
+        str(last),
+        "-stdout",
+        "-dataurls" if images else "-i",
+        str(path),
+    ]
+    with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as out:
+        subprocess.run(args, cwd=work, stdout=out, stderr=subprocess.DEVNULL, check=True, timeout=remaining)
+        out.seek(0)
+        return ElementTree.parse(out).getroot().findall("page")
+
+
+def _pdf_license(page, path):
+    from pypdf import PdfReader
+
+    lines = [_clean("".join(t.itertext())) for t in page.findall("text")]
+    text = " ".join(lines)
+    for i, line in enumerate(lines):
+        start = re.search(r"This is an open[- ]access article distributed under the terms", line, re.I)
+        if start and re.search(
+            r"Creative Commons Attribution 3\.0 United States Licen[cs]e", " ".join(lines[i : i + 4]), re.I
+        ):
+            author = line[: start.start()].strip(" .")
+            if 2 <= len(author) <= 240 and not re.search(r"article|journal|rights reserved", author, re.I):
+                return "https://creativecommons.org/licenses/by/3.0/us/", author
+    match = re.search(
+        r"This (?:work|article) is licensed under (?:a |the )?Creative Commons Attribution ([234]\.0) (?:International )?Licen[cs]e",
+        text,
+        re.I,
+    )
+    if match:
+        metadata = PdfReader(path).metadata
+        author = _clean(metadata.author) if metadata else ""
+        return "https://creativecommons.org/licenses/by/" + match[1] + "/", author
+    return "", ""
+
+
+def _box(el):
+    return tuple(float(el.get(k, 0)) for k in ("left", "top", "width", "height"))
+
+
+def _captions(page):
+    lines = page.findall("text")
+    for i, line in enumerate(lines):
+        caption = _clean("".join(line.itertext()))
+        if not FIGURE.match(caption):
+            continue
+        left, top, width, height = _box(line)
+        last_top = top
+        step = None
+        for other in lines[i + 1 : i + 12]:
+            x, y, w, h = _box(other)
+            value = _clean("".join(other.itertext()))
+            delta = y - last_top
+            same_alignment = abs(x - left) <= 18 or abs(x + w / 2 - left - width / 2) <= 10
+            credit_line = bool(
+                re.match(r"(?:source|credit|courtesy|adapted|reproduced|copyright|©)\b", value, re.I)
+            )
+            if (
+                not value
+                or FIGURE.match(value)
+                or not same_alignment
+                or delta <= 0
+                or (
+                    not credit_line
+                    and (
+                        line.get("font") != other.get("font")
+                        or delta > height * 1.28
+                        or (step is not None and delta > step * 1.24)
+                        or (
+                            re.search(r"[.!?。！？][)\]]?$", caption)
+                            and not re.match(r"(?:\([a-z]\)|Left:|Right:)", value, re.I)
+                        )
+                    )
+                )
+                or delta > height * 1.6
+            ):
+                break
+            caption += ("" if caption.endswith("-") else " ") + value
+            step = delta
+            last_top = y
+        yield (left, top, width, height), caption
+
+
+def _pdf_image(page, caption_box):
+    x, y, w, _ = caption_box
+    matches = []
+    for img in page.findall("image"):
+        left, top, width, height = _box(img)
+        overlap = min(x + w, left + width) - max(x, left)
+        if width >= 70 and height >= 45 and -1 <= y - top - height <= 28 and overlap >= min(w, width) * 0.65:
+            matches.append(img)
+    if len(matches) != 1:
+        return None
+    image = matches[0]
+    # Avoid publishing one panel from a composite figure with a shared caption.
+    x0, y0, w0, h0 = _box(image)
+    for neighbor in page.findall("image"):
+        if neighbor is image:
+            continue
+        x1, y1, w1, h1 = _box(neighbor)
+        if (
+            w1 >= 30
+            and h1 >= 24
+            and min(y0 + h0, y1 + h1) - max(y0, y1) > min(h0, h1) * 0.5
+            and max(x0, x1) - min(x0 + w0, x1 + w1) < 16
+        ):
+            return None
+    value = image.get("src", "")
+    match = re.fullmatch(r"data:image/(?:jpeg|png);base64,([A-Za-z0-9+/=]+)", value)
+    if not match or len(match[1]) > 7_000_000:
+        return None
+    return _store(base64.b64decode(match[1], validate=True))
+
+
+def _pdf(path, url, title, deadline, result):
+    pages = _pdf_pages(path, 1, settings.import_max_pages, images=False, deadline=deadline)
+    if not pages:
+        return
+    rights, author = _pdf_license(pages[0], path)
+    candidates = []
+    for page in pages:
+        number = int(page.get("number"))
+        for box, label in _captions(page):
+            score = _rank(label, title)
+            if score >= 0:
+                candidates.append((score, number, box, label))
+    rendered = {}
+    for _, number, box, label in sorted(candidates, key=lambda row: row[0], reverse=True):
+        row = {"caption": label, "source_url": f"{url}#page={number}"}
+        _remember(result, row)
+        if not author or not rights or THIRD_PARTY.search(label):
+            continue
+        if number not in rendered and len(rendered) < 6:
+            [rendered[number]] = _pdf_pages(path, number, number, images=True, deadline=deadline)
+        if number in rendered:
+            key = _pdf_image(rendered[number], box)
+            if key:
+                _remember(result, row, key, author, rights)
+        if len(result["images"]) >= MAX_IMAGES:
+            return
+
+
+def collect_document_images(version):
+    """Write a complete per-version manifest. It is safe to retry after a transient failure."""
+    if not ID.fullmatch(version.id):
+        raise ValueError("原文版本编号无效")
+    deadline = time.monotonic() + 15
+    result = {"revision": FIGURE_REVISION, "status": "empty", "images": [], "links": []}
+    try:
+        url = canonical_url(version.final_url)
+        media = version.media_type
+        expected_path = rf"originals/[0-9a-f]{{64}}\.{('pdf' if media == 'application/pdf' else 'html')}"
+        if not re.fullmatch(expected_path, version.raw_path):
+            raise ValueError("原文存储路径无效")
+        path = (settings.data_dir / version.raw_path).resolve()
+        if (
+            path.parent != (settings.data_dir / "originals").resolve()
+            or path.stat().st_size > settings.import_max_bytes
+        ):
+            raise ValueError("原文不在允许的目录或大小超过限制")
+        if media in HTML_MEDIA:
+            _html(path.read_bytes(), url, deadline, result)
+        elif media == "application/pdf":
+            _pdf(path, url, getattr(version, "title", ""), deadline, result)
+    except (OSError, subprocess.SubprocessError, ElementTree.ParseError) as err:
+        result.update(retry=True, reason=type(err).__name__)
+    except (ValueError, binascii.Error) as err:
+        result["reason"] = type(err).__name__
+    retry = result.pop("retry", False)
+    if retry:
+        previous = read_document_images(version.id)
+        for row in previous["images"]:
+            if len(result["images"]) < MAX_IMAGES:
+                _remember(result, row, row["key"], row["attribution"], row["license"])
+        result["status"] = "retry"
+    elif result["images"]:
+        result["status"] = "ready"
+    elif result["links"]:
+        result["status"] = "references"
+    result["checked_at"] = datetime.now(timezone.utc).isoformat()
+    _atomic(_root() / "documents" / (version.id + ".json"), json.dumps(result, ensure_ascii=False).encode())
+    return result

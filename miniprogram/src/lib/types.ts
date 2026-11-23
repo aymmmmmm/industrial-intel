@@ -43,7 +43,19 @@ export interface Content {
   reading: Section;
   insight: Section;
 }
+export interface ImageReference {
+  caption: string;
+  source_url: string;
+}
+export interface ArticleImage extends ImageReference {
+  url: string;
+  attribution?: string;
+  license?: string;
+}
 export interface Article {
+  images?: ArticleImage[];
+  image_references?: ImageReference[];
+  diagram_preview?: { from: string; to: string; label: string } | null;
   id: string;
   version: number;
   content: Content;

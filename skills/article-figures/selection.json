@@ -1,0 +1,13 @@
+{
+  "prefer": [
+    "process trend", "control chart", "operating condition", "dashboard", "user interface", "screenshot",
+    "forecast", "prediction", "anomaly", "architecture", "ablation", "benchmark", "comparison",
+    "experimental setup", "test rig", "sensor placement", "time series", "spectrum", "frequency",
+    "workflow", "tool use", "tool call", "evaluation", "measurement",
+    "界面", "趋势", "测点", "传感器", "工况", "频谱", "时序", "预测", "对比", "测试台", "实验", "架构", "工作流"
+  ],
+  "exclude": [
+    "gravatar", "avatar", "profile photo", "headshot", "company logo", "site logo", "brand logo",
+    "social icon", "share icon", "tracking pixel", "二维码", "公众号头像", "作者头像", "扫码关注"
+  ]
+}

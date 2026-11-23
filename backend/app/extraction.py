@@ -101,19 +101,25 @@ def public_address(host: str, port: int) -> str:
     return addresses[0]
 
 
-def download(url: str, *, allow_feed: bool = False, allow_json: bool = False) -> tuple[bytes, str, str]:
+def download(
+    url: str, *, allow_feed: bool = False, allow_json: bool = False,
+    accepted_media: frozenset[str] | None = None, origin: str | None = None,
+    max_bytes: int | None = None, timeout: float = 20,
+) -> tuple[bytes, str, str]:
     """Pin each validated address to the socket; redirects are validated independently."""
     current = canonical_url(url)
     for _ in range(6):
         parts = urlsplit(current)
+        if origin and (parts.scheme, parts.netloc) != ("https", origin):
+            raise ImportFailure("资源离开原文所在的 HTTPS 站点")
         port = parts.port or (443 if parts.scheme == "https" else 80)
         address = public_address(parts.hostname, port)
         if parts.scheme == "https":
             conn = http.client.HTTPSConnection(
-                parts.hostname, port, timeout=20, context=ssl.create_default_context()
+                parts.hostname, port, timeout=timeout, context=ssl.create_default_context()
             )
         else:
-            conn = http.client.HTTPConnection(parts.hostname, port, timeout=20)
+            conn = http.client.HTTPConnection(parts.hostname, port, timeout=timeout)
         # The hostname remains available for TLS SNI and certificate verification.
         conn._create_connection = lambda target, timeout, source_address=None: socket.create_connection(
             (address, port), timeout, source_address
@@ -143,10 +149,13 @@ def download(url: str, *, allow_feed: bool = False, allow_json: bool = False) ->
                 allowed |= {"application/atom+xml", "application/rss+xml", "application/xml", "text/xml"}
             if allow_json:
                 allowed.add("application/json")
+            if accepted_media is not None:
+                allowed = accepted_media
             if media not in allowed:
                 raise ImportFailure(f"暂不支持此内容类型：{media or '未知'}")
-            raw = response.read(settings.import_max_bytes + 1)
-            if len(raw) > settings.import_max_bytes:
+            size_limit = min(max_bytes, settings.import_max_bytes) if max_bytes else settings.import_max_bytes
+            raw = response.read(size_limit + 1)
+            if len(raw) > size_limit:
                 raise ImportFailure("原文超过单次导入大小限制")
             return raw, media, current
         except (OSError, http.client.HTTPException):
@@ -285,6 +294,13 @@ def parse_document(raw: bytes, media: str, *, pdf_reading_order=False, final_url
                         published = date.fromisoformat(match[1])
                     except ValueError:
                         pass
+        location = urlsplit(final_url)
+        if location.hostname == "www.trendminer.com" and location.path.startswith("/news/"):
+            # The publisher nests the release body inside a header alongside navigation.
+            release = soup.select_one(".news-item_press-release-body_content .w-richtext")
+            if release is None:
+                raise ImportFailure("TrendMiner 公告缺少正文，需检查页面结构")
+            soup = release.extract()
         for node in soup.select("script,style,nav,header,footer,aside,noscript,form"):
             node.decompose()
         main = soup.find("main")

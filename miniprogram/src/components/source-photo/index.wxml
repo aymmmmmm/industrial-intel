@@ -1,0 +1,15 @@
+<view class="frame {{compact ? (failed ? '' : 'thumb') : 'figure'}}">
+  <image wx:if="{{src}}" class="photo" src="{{src}}"
+    mode="{{compact ? 'aspectFit' : 'widthFix'}}" aria-label="{{photo.caption}}"
+    data-src="{{src}}" binderror="imageError" />
+  <block wx:if="{{!compact}}">
+    <view wx:if="{{photo.caption}}" class="caption">{{photo.caption}}</view>
+    <view class="credit">
+      <text wx:if="{{photo.attribution}}">{{photo.attribution}} </text>
+      <button wx:if="{{licenseUrl}}" class="source" aria-label="复制{{licenseLabel}}许可链接"
+        data-url="{{licenseUrl}}" bindtap="copyImageSource">{{licenseLabel}}</button>
+      <text wx:elif="{{licenseLabel}}">{{licenseLabel}} </text>
+      <button class="source" data-url="{{photo.source_url}}" bindtap="copyImageSource">复制原图出处</button>
+    </view>
+  </block>
+</view>
