@@ -65,5 +65,39 @@ def test_report_waits_for_cutoff_and_requires_real_publication(env, monkeypatch)
         event.details = {"manual": False}
         db.commit()
         result = report_module.report(db, day)
-        assert result["status"] == "passed" and result["publication_verified"]
+        assert result["status"] == "needs_review" and result["publication_verified"]
         assert not result["digest_published"]
+        issue.status, issue.published_version = "published", 1
+        db.add(
+            AuditEntry(
+                member_id=ids["admin"],
+                action="digest.publish",
+                target_id=issue.id,
+                details={"version": 1, "review_mode": "automatic"},
+            )
+        )
+        db.commit()
+        result = report_module.report(db, day)
+        assert result["status"] == "passed" and result["digest_automatically_published"]
+        # A successful morning generation must not hide the later automatic stage.
+        stage = DigestIssue(
+            kind="daily",
+            edition="interim",
+            window_start=issue.window_end,
+            window_end=datetime(2026, 11, 11, 10, 0, tzinfo=tz),
+            status="draft",
+        )
+        db.add(stage)
+        db.flush()
+        db.add(
+            AuditEntry(
+                member_id=ids["admin"],
+                action="digest.catchup_created",
+                target_id="daily-catchup-2026-11-11",
+                details={"issue_id": stage.id},
+            )
+        )
+        db.commit()
+        result = report_module.report(db, day)
+        assert result["digest"]["id"] == stage.id and result["status"] == "needs_review"
+        assert result["scheduled_digest"]["id"] == issue.id

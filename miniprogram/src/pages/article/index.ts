@@ -1,4 +1,4 @@
-import { ApiError, request, query } from "../../lib/api";
+import { ApiError, request, query, hasSession } from "../../lib/api";
 import { Article, Report, Evidence, Tap } from "../../lib/types";
 import {
   statusData,
@@ -37,10 +37,7 @@ Component({
     },
     async refresh() {
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ value: null, source: null });
-        return;
-      }
+
       this.setData({
         loading: true,
         error: "",
@@ -67,6 +64,7 @@ Component({
         }
         this.setData({ value: article(value), loading: false });
         completeRefresh(this);
+        if (!hasSession()) return;
         try {
           await request(
             "/reader/articles/" + encodeURIComponent(this.data.id) + "/state",
@@ -75,7 +73,7 @@ Component({
           );
         } catch (e) {
           if (e instanceof ApiError && [401, 403, 428].includes(e.status))
-            failure(this, e);
+            return;
           this.setData({
             stateError: e instanceof Error ? e.message : "阅读记录保存失败",
           });
@@ -86,6 +84,11 @@ Component({
     },
     async favorite() {
       if (!this.data.value || this.data.saving) return;
+      if (!hasSession()) {
+        wx.navigateTo({ url: "/pages/login/index" });
+        return;
+      }
+      if (!checkLogin(this)) return;
       this.setData({ saving: true, stateError: "" });
       try {
         const s = await request<{ favorite: boolean }>(

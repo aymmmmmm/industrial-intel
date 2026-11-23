@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from . import digests, generation, worker
 from .codex_provider import GenerationFailure
 from .config import settings
-from .models import DigestIssue, DigestSchedule, DigestTask, Member, now
+from .models import Article, AuditEntry, DigestIssue, DigestSchedule, DigestTask, Member, now
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +146,47 @@ def generate_digest(task_id):
                 )
 
 
+def catchup_daily(db, schedule, member, cfg):
+    from .automatic_publication import enabled_policy
+
+    if not enabled_policy(db):
+        return
+    local = now().astimezone(digests.TZ)
+    if local.weekday() >= 5:
+        return
+    cutoff = digests.cutoff(local.date(), "daily", cfg)
+    if local <= cutoff:
+        return
+    marker = "daily-catchup-" + str(local.date())
+    if db.scalar(
+        select(AuditEntry.id).where(
+            AuditEntry.action == "digest.catchup_created", AuditEntry.target_id == marker
+        )
+    ):
+        return
+    article = db.scalar(
+        select(Article)
+        .where(Article.status == "published", Article.first_published_at >= cutoff)
+        .order_by(Article.first_published_at.desc())
+        .limit(1)
+    )
+    if not article:
+        return
+    used = db.scalar(
+        select(func.count())
+        .select_from(DigestTask)
+        .where(
+            DigestTask.automatic.is_(True),
+            DigestTask.status != "empty",
+            DigestTask.created_at >= local.replace(hour=0, minute=0, second=0, microsecond=0),
+        )
+    )
+    if used >= settings.digest_daily_automatic_limit:
+        return
+    issue, task = digests.create_issue(db, "daily", cutoff, now(), member, automatic=True, edition="interim")
+    digests.audit(db, member, "digest.catchup_created", marker, {"issue_id": issue.id})
+
+
 @worker.celery.task(name="industrial_intel.digest_tick")
 def digest_tick():
     pending = []
@@ -192,6 +233,7 @@ def digest_tick():
                             setattr(schedule, "next_" + kind, digests.next_cutoff(due, kind, cfg))
                     except HTTPException as exc:
                         schedule.last_error = str(exc.detail)
+                catchup_daily(db, schedule, member, cfg)
         db.commit()
         pending = db.scalars(select(DigestTask.id).where(DigestTask.status == "queued")).all()
     for task_id in pending:

@@ -71,6 +71,29 @@ def report(db, day):
             DigestIssue.window_end == cutoff,
         )
     )
+    result["scheduled_digest"] = (
+        {"id": issue.id, "status": issue.status} if issue else None
+    )
+    stages = db.scalars(
+        select(DigestIssue)
+        .where(
+            DigestIssue.kind == "daily",
+            DigestIssue.edition == "interim",
+            DigestIssue.window_end > cutoff,
+            DigestIssue.window_end < end,
+        )
+        .order_by(DigestIssue.window_end.desc())
+    )
+    for stage in stages:
+        marker = db.scalar(
+            select(AuditEntry).where(
+                AuditEntry.action == "digest.catchup_created",
+                AuditEntry.details["issue_id"].as_string() == stage.id,
+            )
+        )
+        if marker:
+            issue = stage
+            break
     if not issue:
         result["status"], result["reason"] = "missing", "到期后尚无定时日报记录"
         return result
@@ -81,6 +104,7 @@ def report(db, day):
     )
     result["digest"] = {
         "id": issue.id,
+        "edition": issue.edition,
         "status": issue.status,
         "task_status": task.status if task else None,
         "automatic": bool(task and task.automatic),
@@ -100,12 +124,24 @@ def report(db, day):
             result["errors"].append(
                 "日报来源与当前可核对的窗口内审核发布文章不一致；需检查后续撤回和版本记录"
             )
+    publish_event = db.scalar(
+        select(AuditEntry).where(
+            AuditEntry.action == "digest.publish",
+            AuditEntry.target_id == issue.id,
+            AuditEntry.details["review_mode"].as_string() == "automatic",
+            AuditEntry.details["version"].as_integer() == issue.published_version,
+        )
+    )
+    result["digest_automatically_published"] = bool(
+        issue.status == "published" and publish_event
+    )
     result["status"] = (
         "passed"
         if task
         and task.automatic
         and task.status == "succeeded"
         and bool(result["automatic_publications"])
+        and result["digest_automatically_published"]
         and not result["errors"]
         else "needs_review"
     )

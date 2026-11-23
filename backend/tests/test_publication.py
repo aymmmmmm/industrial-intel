@@ -47,7 +47,7 @@ def test_priority_limit_weekend_and_idempotence(parsed):
     with sessions() as db:
         assert not p.execute(db, AT.replace(day=14), manual=True)["published"]
         assert not p.execute(db, AT.replace(hour=7))["published"]
-        assert not p.execute(db, AT.replace(hour=8, minute=25))["published"]
+        assert not p.execute(db, AT.replace(hour=20))["published"]
         assert p.execute(db, AT)["published"] == [a["id"] for a in direct[:3]]
         db.commit()
         assert not p.execute(db, AT)["published"]
@@ -106,7 +106,7 @@ def test_review_requires_ack_and_preview_respects_weekdays(parsed, monkeypatch):
     assert client.put("/api/admin/publication/reviews/" + a["id"], json=data).status_code == 422
     data["evidence_reviewed"] = True
     assert client.put("/api/admin/publication/reviews/" + a["id"], json=data).status_code == 200
-    monkeypatch.setattr(p, "now", lambda: AT.replace(day=13, hour=9))
+    monkeypatch.setattr(p, "now", lambda: AT.replace(day=13, hour=20))
     state = client.get("/api/admin/publication").json()
     assert state["items"][0]["planned_date"] == "2026-11-16"
     data["decision"] = "hold"

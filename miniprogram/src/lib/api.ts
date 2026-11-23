@@ -108,6 +108,8 @@ function send<T>(
               reject(new ApiError(500, "登录响应缺少会话，请检查接口配置"));
               return;
             }
+            epoch++;
+            invalidateReads();
             session = {
               cookie,
               csrf: body.csrf_token as string,
@@ -141,13 +143,13 @@ function send<T>(
     });
   });
 }
-// Cache only successful authenticated reads in memory; never persist article data.
+// Cache successful reads in memory, separated by session changes; never persist article data.
 export function request<T>(
   path: string,
   method: "GET" | "POST" | "PUT" = "GET",
   data?: object,
 ): Promise<T> {
-  if (method !== "GET" || !hasSession() || path.startsWith("/auth/"))
+  if (method !== "GET" || path.startsWith("/auth/"))
     return send<T>(path, method, data);
   const saved = reads.get(path);
   if (saved && saved.until > Date.now()) return saved.promise as Promise<T>;

@@ -61,6 +61,18 @@ def require_member(request: Request, db: Session = Depends(get_db)) -> Member:
     return member
 
 
+def optional_member(request: Request, db: Session = Depends(get_db)) -> Member | None:
+    """Published reading is public; invalid sessions must not expose personal state."""
+    if not request.cookies.get("intel_session"):
+        return None
+    try:
+        return require_member(request, db)
+    except HTTPException as exc:
+        if exc.status_code in {401, 428}:
+            return None
+        raise
+
+
 def check_origin(request: Request):
     origin = request.headers.get("origin")
     if origin and origin not in settings.allowed_origins.split(","):

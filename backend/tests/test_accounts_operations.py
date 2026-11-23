@@ -25,7 +25,8 @@ def test_create_first_password_and_revoke_all_sessions(admin):
     assert login(c, "reader01", temporary).status_code == 200
     old_cookie = c.cookies.get("intel_session")
     assert login(c, "reader01", temporary).status_code == 200
-    assert c.get("/api/reader/overview").status_code == 428
+    assert c.get("/api/reader/overview").status_code == 200
+    assert c.get("/api/reader/preferences").status_code == 428
     assert c.get("/api/auth/session").status_code == 200
     assert (
         c.post(

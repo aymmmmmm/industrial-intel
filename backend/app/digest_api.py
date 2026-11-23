@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import digests, digest_worker
-from .auth import require_admin, require_member
+from .auth import optional_member, require_admin
 from .codex_provider import GenerationFailure
 from .config import settings
 from .content import audit
@@ -255,7 +255,9 @@ def withdraw(
 
 
 @router.get("/api/digests/{issue_id}")
-def member_detail(issue_id: str, _member: Member = Depends(require_member), db: Session = Depends(get_db)):
+def member_detail(
+    issue_id: str, _member: Member | None = Depends(optional_member), db: Session = Depends(get_db)
+):
     return digests.issue_data(db, get_issue(db, issue_id), public=True)
 
 
@@ -265,7 +267,7 @@ def member_list(
     kind: digests.Kind | None = None,
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    _member: Member = Depends(require_member),
+    _member: Member | None = Depends(optional_member),
     db: Session = Depends(get_db),
 ):
     query = select(DigestIssue).where(DigestIssue.status == "published")

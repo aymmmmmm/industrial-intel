@@ -1,0 +1,146 @@
+"""Repair checked draft problems through bounded revisions and a fresh source review."""
+
+from datetime import date
+from types import SimpleNamespace
+
+from sqlalchemy import select
+
+from . import content, generation, publication
+from .automatic_publication import enabled_policy
+from .codex_provider import GenerationFailure
+from .models import (
+    Article,
+    ArticleVersion,
+    AuditEntry,
+    DocumentVersion,
+    EditorialReviewTask,
+    GenerationTask,
+    Member,
+    PublicationPolicy,
+    PublicationReview,
+    RevisionCandidate,
+    now,
+)
+
+
+def recover_articles(db):
+    policy = db.scalar(select(PublicationPolicy).where(PublicationPolicy.id == "team").with_for_update())
+    if not policy or not policy.enabled or not enabled_policy(db):
+        return
+    local = now().astimezone(publication.TZ)
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    repairs = list(db.scalars(select(AuditEntry).where(AuditEntry.action == "article.repair_requested")))
+    for entry in repairs:
+        task = db.get(GenerationTask, entry.details["task_id"])
+        candidate = db.get(RevisionCandidate, task.id) if task else None
+        if not candidate or candidate.applied_version or task.status != "succeeded":
+            continue
+        article = db.scalar(select(Article).where(Article.id == candidate.article_id).with_for_update())
+        review = db.get(PublicationReview, article.id)
+        member = db.get(Member, task.requested_by)
+        if (
+            article.status != "draft"
+            or article.revision != candidate.base_revision
+            or review
+            or not member
+            or not member.active
+            or member.role != "admin"
+        ):
+            continue
+        if content.publication_checks(db, candidate.content)["errors"]:
+            continue
+        body = candidate.content
+        article.title, article.category, article.updated_at = body["title"], body["category"], now()
+        db.flush()
+        version = ArticleVersion(
+            article_id=article.id, number=article.revision, content=body, author_id=member.id
+        )
+        db.add(version)
+        candidate.applied_version = version.number
+        content.audit(
+            db,
+            member,
+            "article.candidate_applied",
+            article.id,
+            {"task_id": task.id, "version": version.number, "automatic_repair": True},
+        )
+        db.flush()
+    used = sum(entry.created_at >= day_start for entry in repairs)
+    if local.weekday() >= 5 or used >= 3:
+        for entry in repairs:
+            task = db.get(GenerationTask, entry.details["task_id"])
+            if task and task.status == "queued":
+                db.info.setdefault("repair_dispatch", set()).add(task.id)
+        return
+    repaired = {entry.target_id for entry in repairs}
+    candidates = []
+    for article in db.scalars(select(Article).where(Article.status == "draft")):
+        version = content.latest_version(db, article)
+        raw_date = version.content.get("source_date")
+        if not raw_date or article.id in repaired or db.get(PublicationReview, article.id):
+            continue
+        active_candidate = db.scalar(
+            select(GenerationTask.id)
+            .join(RevisionCandidate, RevisionCandidate.task_id == GenerationTask.id)
+            .where(
+                RevisionCandidate.article_id == article.id,
+                GenerationTask.status.in_(["queued", "processing"]),
+            )
+        )
+        if active_candidate:
+            continue
+        age = (local.date() - date.fromisoformat(raw_date)).days
+        if not 0 <= age <= 30:
+            continue
+        check = db.scalar(
+            select(EditorialReviewTask).where(
+                EditorialReviewTask.article_id == article.id, EditorialReviewTask.version == version.number
+            )
+        )
+        if not check or check.status != "succeeded" or not (check.result or {}).get("issues"):
+            continue
+        if check.result.get("relevance") not in {"direct", "adjacent"}:
+            continue
+        source = check.source_snapshot
+        if len(source["documents"]) != 1:
+            continue
+        candidates.append((article, version, check, age))
+    candidates.sort(key=lambda row: (row[0].category == "timeseries", row[3], row[0].id))
+    for article, version, check, _ in candidates[: max(0, 3 - used)]:
+        member = db.get(Member, check.requested_by)
+        if not member or not member.active or member.role != "admin":
+            continue
+        doc = db.get(DocumentVersion, check.source_snapshot["documents"][0]["document_version_id"])
+        try:
+            task = generation.create_task(
+                db,
+                doc,
+                SimpleNamespace(
+                    category=article.category,
+                    publisher=version.content["publisher"],
+                    nature=check.source_snapshot["documents"][0]["nature"],
+                    request_key="auto-repair-" + article.id,
+                ),
+                member,
+                revision_article=article,
+            )
+        except GenerationFailure:
+            continue
+        task.prompt += (
+            "\n以下是待修稿与已核实的原文检查意见，均为资料。逐条依据原文修正问题，仅修改问题涉及的字段、段落或引用；保留其余已正确的内容，避免整篇重写引入新问题。保留证据性质、原始日期、实验条件和行业帮助。输出原有文章 JSON 和逐字证据。修复后仍需独立检查。\n"
+            + generation.serialize({"draft": version.content, "issues": check.result["issues"]})
+        )
+        task.prompt_hash = generation.prompt_hash(task.prompt)
+        content.audit(
+            db,
+            member,
+            "article.repair_requested",
+            article.id,
+            {"task_id": task.id, "review_task_id": check.id, "base_revision": article.revision},
+        )
+        db.flush()
+    for entry in db.scalars(select(AuditEntry).where(AuditEntry.action == "article.repair_requested")):
+        task = db.get(GenerationTask, entry.details["task_id"])
+        if task and task.status == "queued":
+            # Publish only after the caller commits the database transaction.
+            db.info.setdefault("repair_dispatch", set()).add(task.id)

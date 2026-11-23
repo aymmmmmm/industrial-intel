@@ -243,7 +243,6 @@ export const scrollMethods = {
     if (force) invalidateReads();
     if (
       !force &&
-      hasSession() &&
       !needsPasswordChange() &&
       saved &&
       saved.stamp === cacheStamp() &&

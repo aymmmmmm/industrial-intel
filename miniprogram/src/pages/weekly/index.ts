@@ -5,7 +5,6 @@ import {
   beginRefresh,
   completeRefresh,
   scrollMethods,
-  checkLogin,
   failure,
   period,
   openReport,
@@ -31,10 +30,7 @@ Component({
     },
     async refresh() {
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ items: [] });
-        return;
-      }
+
       this.setData({ loading: true, error: "", authRequired: false });
       try {
         const r = await refreshList<ReportCard>(

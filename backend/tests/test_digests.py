@@ -472,3 +472,26 @@ def test_published_digest_enqueues_once_and_preserves_report_link(published, mon
         items = list(db.scalars(select(Notification)))
         assert len(items) == 1 and items[0].kind == "daily"
         assert items[0].page == "pages/report/index?id=" + issue["id"]
+
+
+def test_guest_digest_visibility_matches_published_version(published, monkeypatch):
+    client = published[0]
+    issue = create(published)
+    execute(published, issue, monkeypatch)
+    route = "/api/admin/digests/" + issue["id"]
+    issue = client.get(route).json()
+    client.post("/api/auth/logout")
+    assert client.get("/api/digests/" + issue["id"]).status_code == 404
+    assert client.get("/api/digests").json()["total"] == 0
+    sign_in(client)
+    response = client.post(
+        route + "/publish", json={"expected_revision": issue["revision"], "evidence_reviewed": True}
+    )
+    assert response.status_code == 200
+    client.post("/api/auth/logout")
+    assert client.get("/api/digests?compact=true").json()["items"][0]["id"] == issue["id"]
+    assert client.get("/api/digests/" + issue["id"]).json()["sources"]
+    assert (
+        client.post(route + "/withdraw", json={"expected_revision": response.json()["revision"]}).status_code
+        == 401
+    )

@@ -34,7 +34,7 @@ def test_member_state_isolation_and_relogin(article):
     with sessions() as db:
         assert len(db.scalars(select(ReaderArticleState)).all()) == 1
     client.post("/api/auth/logout")
-    assert client.get("/api/reader/overview").status_code == 401
+    assert client.get("/api/reader/overview").json()["favorites"] == 0
     sign_in(client)
     assert client.get("/api/reader/overview").json()["favorites"] == 0
     sign_in(client, "reader")
@@ -128,3 +128,40 @@ def test_draft_and_pagination_stable(article):
         ids.append(data["items"][0]["id"])
     assert len(set(ids)) == 3
     assert client.get("/api/reader/articles?offset=3&limit=1").json()["items"] == []
+
+
+def test_guest_reads_published_content_without_private_state_or_writes(article):
+    client, sessions, ids, a = article
+    sign_in(client, "reader")
+    route = "/api/reader/articles/" + a["id"]
+    assert client.put(route + "/state", json={"favorite": True, "read": True}).status_code == 200
+    assert client.put("/api/reader/topics/field:phm/follow", json={"followed": True}).status_code == 200
+    sign_in(client)
+    draft = client.post(
+        "/api/admin/articles", json={"event_key": "guest-hidden", "content": a["content"]}
+    ).json()
+    client.post("/api/auth/logout")
+    assert client.get("/api/reader/articles").json()["total"] == 1
+    detail = client.get(route).json()
+    assert detail["content"]["title"] == a["content"]["title"]
+    assert detail["read_at"] is None and not detail["favorite"]
+    overview = client.get("/api/reader/overview").json()
+    assert overview["favorites"] == overview["history"] == overview["follows"] == 0
+    assert client.get("/api/reader/topics/field:phm").json()["followed"] is False
+    assert client.get("/api/reader/articles?q=Litmus").json()["total"] == 1
+    assert client.get("/api/reader/articles/" + draft["id"]).status_code == 404
+    for url in [
+        "/api/reader/articles?collection=favorites",
+        "/api/reader/articles?collection=history",
+        "/api/reader/topics?followed=true",
+        "/api/reader/preferences",
+        "/api/admin/articles",
+    ]:
+        assert client.get(url).status_code == 401
+    assert client.put(route + "/state", json={"favorite": True}).status_code == 401
+    assert client.put("/api/reader/topics/field:phm/follow", json={"followed": True}).status_code == 401
+    # A stale login cookie still permits public reading without returning personal records.
+    client.cookies.set("intel_session", "expired", path="/api")
+    assert client.get(route).status_code == 200
+    assert client.get("/api/reader/overview").json()["favorites"] == 0
+    assert client.get("/api/auth/session").status_code == 401

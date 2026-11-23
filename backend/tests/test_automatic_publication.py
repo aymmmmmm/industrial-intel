@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app import auxiliary_review as aux, automatic_publication as auto, publication as pub
-from app import digests
+from app import digests, generation
 from app.models import (
     Article,
     ArticleVersion,
@@ -13,6 +13,7 @@ from app.models import (
     DigestIssue,
     DigestTask,
     DigestVersion,
+    DocumentVersion,
     EditorialReviewTask,
     Evidence,
     Member,
@@ -174,12 +175,17 @@ def ready_digest(published, monkeypatch, kind="daily", generation_warnings=()):
 
 
 def pass_digest(sessions, cid, monkeypatch, generation_warnings=()):
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        kind = db.get(DigestIssue, check.digest_id).kind
+
     def model(binary, directory, *_):
         import json
 
         source = json.loads((directory / "source.json").read_text())
         assert source["digest_sources"]["articles"] and source["documents"]
-        assert source["documents"][0]["coverage"] == "cited_blocks"
+        expected_coverage = "webpage" if kind == "daily" else "cited_blocks"
+        assert source["documents"][0]["coverage"] == expected_coverage
         assert source.get("generation_warnings", []) == list(generation_warnings)
         if generation_warnings:
             assert "正文已准确交代" in (directory / "prompt.txt").read_text()
@@ -189,6 +195,58 @@ def pass_digest(sessions, cid, monkeypatch, generation_warnings=()):
     aux.run_review.run(cid)
     with sessions() as db:
         assert db.get(EditorialReviewTask, cid).status == "succeeded"
+
+
+def test_daily_check_includes_uncited_original_blocks(published, monkeypatch):
+    _, sessions, _, _, _ = published
+    issue, cid = ready_digest(published, monkeypatch)
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        doc_id = check.source_snapshot["documents"][0]["document_version_id"]
+        doc = db.get(DocumentVersion, doc_id)
+        block = {"id": "uncited-method", "text": "Original method conditions."}
+        doc.blocks = [*doc.blocks, block]
+        db.flush()
+        obj = db.get(DigestIssue, issue["id"])
+        source = auto.digest_snapshot(db, obj, digests.latest_version(db, obj))
+        assert block in source["documents"][0]["blocks"]
+        assert source["digest_sources"] == check.source_snapshot["digest_sources"]
+
+
+def test_daily_repair_requires_matching_audit_and_fresh_check(published, monkeypatch):
+    _, sessions, ids, _, _ = published
+    issue, cid = ready_digest(published, monkeypatch)
+    pass_digest(sessions, cid, monkeypatch)
+    with sessions() as db:
+        obj = db.get(DigestIssue, issue["id"])
+        old = digests.latest_version(db, obj)
+        task = db.get(DigestTask, old.task_id)
+        member = db.get(Member, ids["admin"])
+        body = deepcopy(old.content)
+        body["lead"] += "补充原文的指标口径。"
+        version = digests.save_version(db, obj, task, body, member)
+        assert auto.digest_scope(db, obj, version)
+        digests.audit(
+            db,
+            member,
+            "digest.repair",
+            obj.id,
+            {
+                "version": version.number,
+                "previous_version": old.number,
+                "task_id": task.id,
+                "source_hash": task.source_hash,
+                "content_hash": generation.prompt_hash(generation.serialize(body)),
+            },
+        )
+        db.flush()
+        assert auto.digest_scope(db, obj, version) == ""
+        assert auto.digest_state(db, obj, version)["reason"] == "等待自动检查"
+        version.content = dict(body, lead="审计后又修改正文")
+        assert auto.digest_scope(db, obj, version)
+        version.content = body
+        obj.kind = "weekly"
+        assert auto.digest_scope(db, obj, version)
 
 
 @pytest.mark.parametrize("kind", ["daily", "weekly"])

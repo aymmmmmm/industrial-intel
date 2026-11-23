@@ -75,15 +75,9 @@ beforeEach(() => {
 afterEach(() => {
   for (const c of mounted.splice(0)) c.detach();
 });
-test("all protected pages render a login state, without requesting private data", async () => {
+test("personal pages require login without requesting private data", async () => {
   for (const name of [
-    "today",
-    "topics",
-    "weekly",
     "me",
-    "article",
-    "report",
-    "topic",
     "personal",
   ]) {
     const c = mount(name);
@@ -194,8 +188,7 @@ test("overlapping topic searches discard late responses and paginate current res
   assert.equal(c.data.total, 0);
   assert.deepEqual(c.data.items, []);
 });
-test("published report renders only its frozen article versions and citation sources", async () => {
-  loggedIn();
+test("guests read a published report and its frozen article without recording private state", async () => {
   const ev = {
     id: "e",
     source_title: "官方原文",
@@ -258,7 +251,9 @@ test("published report renders only its frozen article versions and citation sou
   assert.equal(c.data.source.quote, "证据原文");
   const a = mount("article", { id: "a", report: "r" });
   const report = c.data.value;
-  handler = (o) =>
+  handler = (o) => {
+    assert.equal(o.method, "GET");
+    assert.equal(o.header.Cookie, undefined);
     ok(
       o,
       o.url.includes("/digests/")
@@ -271,7 +266,10 @@ test("published report renders only its frozen article versions and citation sou
               content: { ...frozen.content, title: "较新版本" },
             },
     );
+  };
   await a.instance.onShow();
+  assert.equal(a.data.authRequired, false);
+  assert.equal(a.data.stateError, "");
   assert.equal(a.data.value.content.title, "引用版本");
   assert.equal(a.data.value.version, 1);
 });
@@ -471,7 +469,8 @@ test("tab returns retain content and scroll without network, pull refresh fetche
   assert.equal(calls, first + 1);
   api.clearSession();
   await page.instance.onShow();
-  assert.equal(page.data.authRequired, true);
+  assert.equal(page.data.authRequired, false);
+  assert.equal(calls, first + 2);
   assert.deepEqual(page.data.items, []);
 });
 
@@ -975,4 +974,44 @@ test("empty personal pages offer topic browsing and keep content visible during 
   assert.equal(navigation, "/pages/topics/index");
   page.setData({ loading: true });
   assert.match(page.dom.textContent, /浏览专题文章/);
+});
+
+
+test("guests read today, search, topics and weekly without login and retain tab content", async () => {
+  let calls = 0;
+  handler = (o) => {
+    calls++;
+    assert.equal(o.header.Cookie, undefined);
+    assert.equal(o.method, "GET");
+    ok(o, o.url.includes("overview") ? {total: 0, unread: 0, categories: {}, favorites: 0, history: 0, follows: 0} : {items: [], total: 0});
+  };
+  for (const name of ["today", "topics", "weekly"]) {
+    const c = mount(name);
+    await c.instance.onShow();
+    assert.equal(c.data.authRequired, false);
+    assert.equal(c.data.hasContent, true);
+    const count = calls;
+    await c.instance.onShow();
+    assert.equal(calls, count);
+  }
+  const topics = mount("topics");
+  topics.setData({q: "时序"});
+  await topics.instance.refresh();
+  assert.equal(topics.data.searchQuery, "时序");
+  assert.equal(topics.data.hasContent, true);
+});
+
+test("guest personal actions open login and preserve the reading screen", async () => {
+  const c = mount("article", {id: "public"});
+  const value = {id: "public", favorite: false, content: {title: "公开文章"}};
+  c.setData({value, hasContent: true});
+  await c.instance.favorite();
+  assert.equal(navigation, "/pages/login/index");
+  assert.equal(c.data.hasContent, true);
+  assert.deepEqual(c.data.value, value);
+  const t = mount("topic", {id: "field:phm"});
+  t.setData({topic: {id: "field:phm", followed: false}, hasContent: true});
+  await t.instance.follow();
+  assert.equal(navigation, "/pages/login/index");
+  assert.equal(t.data.hasContent, true);
 });

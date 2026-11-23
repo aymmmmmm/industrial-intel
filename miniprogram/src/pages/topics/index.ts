@@ -1,4 +1,4 @@
-import { refreshList, request, query } from "../../lib/api";
+import { refreshList, request, query, hasSession } from "../../lib/api";
 import { Article, Topic, List, Tap } from "../../lib/types";
 import {
   statusData,
@@ -59,10 +59,7 @@ Component({
       const id = ++sequence;
       this.setData({ searchQuery: this.data.q.trim() });
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ topics: [], items: [] });
-        return;
-      }
+
       this.setData({ loading: true, error: "", authRequired: false });
       try {
         if (this.data.searchQuery.trim()) {
@@ -134,6 +131,11 @@ Component({
         (t) => t.id === e.currentTarget.dataset.id,
       );
       if (!t || this.data.followingId) return;
+      if (!hasSession()) {
+        wx.navigateTo({ url: "/pages/login/index" });
+        return;
+      }
+      if (!checkLogin(this)) return;
       this.setData({ followingId: t.id });
       try {
         const updated = await request<Topic>(

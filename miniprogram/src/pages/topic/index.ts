@@ -1,4 +1,4 @@
-import { refreshList, request, query } from "../../lib/api";
+import { refreshList, request, query, hasSession } from "../../lib/api";
 import { Topic, Article, List } from "../../lib/types";
 import {
   statusData,
@@ -43,10 +43,7 @@ Component({
     },
     async refresh() {
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ items: [], topic: null });
-        return;
-      }
+
       if (!this.data.id) {
         this.setData({ error: "专题链接无效", items: [], topic: null });
         return;
@@ -73,6 +70,11 @@ Component({
     },
     async follow() {
       if (!this.data.topic || this.data.following) return;
+      if (!hasSession()) {
+        wx.navigateTo({ url: "/pages/login/index" });
+        return;
+      }
+      if (!checkLogin(this)) return;
       this.setData({ following: true });
       try {
         const topic = await request<Topic>(

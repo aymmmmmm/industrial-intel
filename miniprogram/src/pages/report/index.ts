@@ -5,7 +5,6 @@ import {
   beginRefresh,
   completeRefresh,
   scrollMethods,
-  checkLogin,
   failure,
   report,
 } from "../../lib/view";
@@ -33,10 +32,7 @@ Component({
     },
     async refresh() {
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ value: null, source: null });
-        return;
-      }
+
       this.setData({
         loading: true,
         error: "",

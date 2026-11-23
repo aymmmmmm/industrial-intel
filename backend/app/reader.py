@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .auth import require_member
+from .auth import optional_member, require_member
 from .config import PROJECT_ROOT
 from .content import article_data
 from .db import get_db
@@ -93,7 +93,9 @@ def catalog(db, member, rows=None):
         "field:" + key: {"id": "field:" + key, "name": name, "facet": "field", "count": 0}
         for key, name in FIELDS.items()
     }
-    follows = db.scalars(select(TopicFollow).where(TopicFollow.member_id == member.id)).all()
+    follows = (
+        db.scalars(select(TopicFollow).where(TopicFollow.member_id == member.id)).all() if member else []
+    )
     for follow in follows:
         items.setdefault(follow.topic_id, {**follow.topic, "count": 0})
     for _, version in rows:
@@ -104,6 +106,8 @@ def catalog(db, member, rows=None):
 
 
 def states(db, member):
+    if member is None:
+        return {}
     return {
         s.article_id: s
         for s in db.scalars(select(ReaderArticleState).where(ReaderArticleState.member_id == member.id))
@@ -133,9 +137,11 @@ def articles(
     collection: Literal["favorites", "history"] | None = None,
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    member: Member = Depends(require_member),
+    member: Member | None = Depends(optional_member),
     db: Session = Depends(get_db),
 ):
+    if collection and member is None:
+        raise HTTPException(401, "请登录后查看个人记录")
     member_states = states(db, member)
     rows = []
     term = q.strip().casefold()
@@ -166,7 +172,7 @@ def articles(
 
 
 @router.get("/overview")
-def overview(member: Member = Depends(require_member), db: Session = Depends(get_db)):
+def overview(member: Member | None = Depends(optional_member), db: Session = Depends(get_db)):
     rows, member_states = records(db), states(db, member)
     counts = {key: 0 for key in FIELDS}
     unread = favorites = history = 0
@@ -188,9 +194,9 @@ def overview(member: Member = Depends(require_member), db: Session = Depends(get
 
 
 @router.get("/articles/{article_id}")
-def detail(article_id: str, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+def detail(article_id: str, member: Member | None = Depends(optional_member), db: Session = Depends(get_db)):
     result = article_data(db, *published(db, article_id))
-    result.update(state_data(db.get(ReaderArticleState, (member.id, article_id))))
+    result.update(state_data(db.get(ReaderArticleState, (member.id, article_id)) if member else None))
     return result
 
 
@@ -217,9 +223,11 @@ def topics(
     facet: Literal["field", "product", "org", "tech"] | None = None,
     followed: bool = False,
     q: str = Query("", max_length=200),
-    member: Member = Depends(require_member),
+    member: Member | None = Depends(optional_member),
     db: Session = Depends(get_db),
 ):
+    if followed and member is None:
+        raise HTTPException(401, "请登录后查看关注专题")
     items = [
         t
         for t in catalog(db, member)
@@ -231,7 +239,9 @@ def topics(
 
 
 @router.get("/topics/{topic_id}")
-def topic_detail(topic_id: str, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+def topic_detail(
+    topic_id: str, member: Member | None = Depends(optional_member), db: Session = Depends(get_db)
+):
     topic = next((t for t in catalog(db, member) if t["id"] == topic_id), None)
     if not topic:
         raise HTTPException(404, "专题不存在或暂无已发布内容")

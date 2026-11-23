@@ -106,7 +106,7 @@ def execute(db, at, *, manual=False):
     local = at.astimezone(TZ)
     if local.weekday() >= 5:
         return {"published": [], "reason": "周末不自动发布"}
-    if not manual and not time(8) <= local.time() < time(8, 25):
+    if not manual and not time(8) <= local.time() < time(20):
         return {"published": [], "reason": "未到发布时段"}
     available = max(0, 3 - published_count(db, local.date()))
     selected = sorted((r for r in rows(db, local.date(), lock=True) if not r[3]), key=rank)[:available]
@@ -133,8 +133,8 @@ def overview(_member=Depends(require_admin), db=Depends(get_db)):
     p = policy(db)
     source = rows(db, day)
     eligible = sorted([r for r in source if not r[3]], key=rank)
-    # After the morning window, unsent articles are projected into the next workday.
-    cursor = day + timedelta(days=1) if at.time() >= time(8, 25) else day
+    # After the daily publication window, remaining articles are projected into the next workday.
+    cursor = day + timedelta(days=1) if at.time() >= time(20) else day
     planned = {}
     while eligible:
         if cursor.weekday() >= 5:

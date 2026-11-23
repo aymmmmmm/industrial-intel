@@ -11,8 +11,10 @@ from .codex_provider import GenerationFailure
 from .config import settings
 from .models import (
     Article,
+    AuditEntry,
     DigestIssue,
     DigestTask,
+    DigestVersion,
     DocumentVersion,
     EditorialReviewTask,
     Evidence,
@@ -149,6 +151,23 @@ def digest_snapshot(db, issue, version):
             if ref["block_id"] not in {b["id"] for b in item["blocks"]}:
                 item["blocks"].append(next(b for b in doc.blocks if b["id"] == ref["block_id"]))
         evidence.extend(article_citations)
+    if issue.kind == "daily":
+        for doc_id in documents:
+            doc = db.get(DocumentVersion, doc_id)
+            ref = next(ref for ref in evidence if ref["document_version_id"] == doc_id)
+            article = next(
+                article
+                for article in task.source_snapshot["articles"]
+                if any(source["document_version_id"] == doc_id for source in article["sources"])
+            )
+            documents[doc_id] = generation.source_snapshot(
+                doc,
+                SimpleNamespace(
+                    category=article["content"]["category"],
+                    publisher=article["content"]["publisher"],
+                    nature=ref["nature"],
+                ),
+            )
     if not documents:
         raise GenerationFailure("missing_source", "汇总缺少可核对的原文引用")
     value = {
@@ -184,9 +203,19 @@ def digest_scope(db, issue, version):
     latest = digests.latest_task(db, issue)
     if latest and (latest.id != task.id or latest.status in {"queued", "processing"}):
         return "本期存在更新的生成任务，旧版本不自动发布"
-    if issue.edition != "scheduled" or not task.automatic:
+    catchup = (
+        issue.kind == "daily"
+        and issue.edition == "interim"
+        and db.scalar(
+            select(AuditEntry.id).where(
+                AuditEntry.action == "digest.catchup_created",
+                AuditEntry.details["issue_id"].as_string() == issue.id,
+            )
+        )
+    )
+    if (issue.edition != "scheduled" and not catchup) or not task.automatic:
         return "手动生成的汇总保留人工发布"
-    if version.number != 1:
+    if version.number != 1 and not audited_daily_repair(db, issue, version, task):
         return "汇总已修改或重新生成，留待人工审核"
     if task.status != "succeeded":
         return task.error or "生成尚未通过检查"
@@ -196,6 +225,34 @@ def digest_scope(db, issue, version):
     if issue.kind == "weekly" and warnings:
         return "生成存在待核对事项：" + "；".join(warnings)
     return ""
+
+
+def audited_daily_repair(db, issue, version, task):
+    if issue.kind != "daily" or issue.first_published_at:
+        return False
+    repair = db.scalar(
+        select(AuditEntry)
+        .where(AuditEntry.action == "digest.repair", AuditEntry.target_id == issue.id)
+        .order_by(AuditEntry.created_at.desc())
+        .limit(1)
+    )
+    if not repair:
+        return False
+    previous = db.scalar(
+        select(DigestVersion).where(
+            DigestVersion.issue_id == issue.id, DigestVersion.number == version.number - 1
+        )
+    )
+    if not previous or previous.task_id != task.id:
+        return False
+    details = repair.details
+    return (
+        details.get("version") == version.number
+        and details.get("previous_version") == version.number - 1
+        and details.get("task_id") == task.id
+        and details.get("source_hash") == task.source_hash
+        and details.get("content_hash") == generation.prompt_hash(generation.serialize(version.content))
+    )
 
 
 def digest_state(db, issue, version):

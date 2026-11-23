@@ -12,7 +12,6 @@ import {
   beginRefresh,
   completeRefresh,
   scrollMethods,
-  checkLogin,
   failure,
   categories,
   card,
@@ -50,10 +49,7 @@ Component({
     async refresh() {
       const started = ++sequence;
       beginRefresh(this);
-      if (!checkLogin(this)) {
-        this.setData({ items: [], daily: null, overview: null });
-        return;
-      }
+
       this.setData({
         loading: true,
         error: "",
