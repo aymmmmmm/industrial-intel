@@ -45,6 +45,7 @@ export function card(a: Article): Article {
       categories.find((x) => x.id === a.content.category)?.name ||
       a.content.category,
     displayDate: dateLabel(a.content.source_date),
+    publishedDate: dateLabel(a.first_published_at),
   };
 }
 export function section(s: Section, sources: Evidence[]): Section {

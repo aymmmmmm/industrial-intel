@@ -5,13 +5,21 @@ import hashlib
 import logging
 from datetime import timedelta
 
-from sqlalchemy import select, update, or_, and_
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import collection, worker
 from .config import settings
 from .extraction import download, ImportFailure
-from .models import CollectionItem, CollectionPlan, CollectionRun, GenerationTask, ImportTask, now
+from .models import (
+    CollectionItem,
+    CollectionPlan,
+    CollectionRun,
+    DocumentVersion,
+    GenerationTask,
+    ImportTask,
+    now,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,39 +88,66 @@ def collect_source(run_id):
                 db.commit()
 
 
+def pending_items():
+    published = DocumentVersion.published_date
+    waiting_for_generation = and_(CollectionItem.generation_id.is_(None), ImportTask.status == "succeeded")
+    ranked = (
+        select(
+            CollectionItem.id,
+            published.label("published"),
+            func.row_number()
+            .over(
+                partition_by=(CollectionItem.config["publisher"].as_string(), waiting_for_generation),
+                order_by=(published.desc().nulls_last(), CollectionItem.created_at, CollectionItem.id),
+            )
+            .label("source_position"),
+        )
+        .join(CollectionPlan, CollectionItem.plan_id == CollectionPlan.id)
+        .outerjoin(ImportTask, CollectionItem.import_id == ImportTask.id)
+        .outerjoin(DocumentVersion, ImportTask.version_id == DocumentVersion.id)
+        .where(
+            CollectionPlan.enabled.is_(True),
+            or_(
+                CollectionItem.status.in_(["discovered", "importing", "ready", "budget_wait", "generating"]),
+                and_(
+                    CollectionItem.status == "failed",
+                    CollectionItem.generation_id.is_(None),
+                    CollectionItem.import_id.in_(
+                        select(ImportTask.id)
+                        .correlate(None)
+                        .where(ImportTask.status.in_(["queued", "processing", "succeeded"]))
+                    ),
+                ),
+                and_(
+                    CollectionItem.status == "failed",
+                    CollectionItem.generation_id.in_(
+                        select(GenerationTask.id).where(
+                            GenerationTask.status.in_(["queued", "processing", "succeeded"])
+                        )
+                    ),
+                ),
+            ),
+        )
+        .subquery()
+    )
+    return (
+        select(CollectionItem)
+        .join(ranked, ranked.c.id == CollectionItem.id)
+        .order_by(
+            ranked.c.source_position,
+            ranked.c.published.desc().nulls_last(),
+            CollectionItem.created_at,
+            CollectionItem.id,
+        )
+        .limit(300)
+        .with_for_update(of=CollectionItem, skip_locked=True)
+    )
+
+
 def reconcile():
     imports, generations = set(), set()
     with worker.SessionLocal() as db:
-        items = db.scalars(
-            select(CollectionItem)
-            .where(
-                or_(
-                    CollectionItem.status.in_(
-                        ["discovered", "importing", "ready", "budget_wait", "generating"]
-                    ),
-                    and_(
-                        CollectionItem.status == "failed",
-                        CollectionItem.generation_id.is_(None),
-                        CollectionItem.import_id.in_(
-                            select(ImportTask.id).where(
-                                ImportTask.status.in_(["queued", "processing", "succeeded"])
-                            )
-                        ),
-                    ),
-                    and_(
-                        CollectionItem.status == "failed",
-                        CollectionItem.generation_id.in_(
-                            select(GenerationTask.id).where(
-                                GenerationTask.status.in_(["queued", "processing", "succeeded"])
-                            )
-                        ),
-                    ),
-                )
-            )
-            .order_by(CollectionItem.created_at, CollectionItem.id)
-            .limit(300)
-            .with_for_update(skip_locked=True)
-        ).all()
+        items = db.scalars(pending_items()).all()
         counts = {}
         for item in items:
             plan = db.get(CollectionPlan, item.plan_id)

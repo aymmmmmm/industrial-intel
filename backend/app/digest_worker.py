@@ -3,9 +3,12 @@
 import fcntl
 import json
 import logging
+import re
+from copy import deepcopy
 from datetime import timedelta
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 
 from . import digests, generation, worker
@@ -28,6 +31,43 @@ def dispatch(task_id):
 def valid_owner(db, member_id):
     member = db.get(Member, member_id)
     return member if member and member.active and member.role == "admin" else None
+
+
+def parse_output(raw, kind):
+    try:
+        return digests.DigestOutput.model_validate(raw), False
+    except ValidationError as exc:
+        errors = exc.errors()
+        for error in errors:
+            path = error["loc"]
+            if not (
+                kind == "daily"
+                and error["type"] == "extra_forbidden"
+                and error.get("input") is None
+                and len(path) == 5
+                and path[:2] == ("content", "themes")
+                and isinstance(path[2], int)
+                and path[3] in ("reading", "insight")
+                and path[4] == "lead_extra"
+            ):
+                raise
+        cleaned = deepcopy(raw)
+        for error in errors:
+            _, _, index, section, field = error["loc"]
+            del cleaned["content"]["themes"][index][section][field]
+        return digests.DigestOutput.model_validate(cleaned), True
+
+
+def save_generated(db, issue, task, member, output, content, checks):
+    version = digests.save_version(db, issue, task, content, member, generated=True)
+    task.validation = {
+        "errors": [],
+        "warnings": checks["warnings"] + output.warnings + ["结构与引用检查已完成，事实和结论另行检查。"],
+        "generation_warnings": output.warnings,
+        "semantic_reviewed": False,
+    }
+    task.status, task.finished_at = "succeeded", now()
+    digests.audit(db, member, "digest.generated", issue.id, {"version": version.number, "task_id": task.id})
 
 
 @worker.celery.task(
@@ -81,7 +121,7 @@ def generate_digest(task_id):
                 task = db.get(DigestTask, task_id)
                 task.usage = usage
                 db.commit()
-            output = digests.DigestOutput.model_validate(raw)
+            output, _ = parse_output(raw, task.source_snapshot["kind"])
             content = digests.validate_content(output.content.model_dump(mode="json"), task.source_snapshot)
             with worker.SessionLocal() as db:
                 task = db.scalar(select(DigestTask).where(DigestTask.id == task_id).with_for_update())
@@ -96,19 +136,7 @@ def generate_digest(task_id):
                 issue = db.scalar(
                     select(DigestIssue).where(DigestIssue.id == task.issue_id).with_for_update()
                 )
-                version = digests.save_version(db, issue, task, content, member)
-                task.validation = {
-                    "errors": [],
-                    "warnings": checks["warnings"]
-                    + output.warnings
-                    + ["结构与引用检查已完成，事实和结论另行检查。"],
-                    "generation_warnings": output.warnings,
-                    "semantic_reviewed": False,
-                }
-                task.status, task.finished_at = "succeeded", now()
-                digests.audit(
-                    db, member, "digest.generated", issue.id, {"version": version.number, "task_id": task.id}
-                )
+                save_generated(db, issue, task, member, output, content, checks)
                 db.commit()
         except Exception as exc:
             logger.exception("Digest failed: %s", task_id)
@@ -144,6 +172,135 @@ def generate_digest(task_id):
                 (run_dir / "result.json").write_text(
                     json.dumps(result, ensure_ascii=False, indent=2, default=str)
                 )
+
+
+def recover_daily_output(db, cfg):
+    if not settings.generation_enabled:
+        return
+    local = now().astimezone(digests.TZ)
+    cutoff = digests.cutoff(local.date(), "daily", cfg)
+    for issue in db.scalars(
+        select(DigestIssue)
+        .where(
+            DigestIssue.kind == "daily",
+            DigestIssue.status == "draft",
+            DigestIssue.automatic_hold.is_(False),
+            DigestIssue.window_end >= cutoff,
+            DigestIssue.window_end <= local,
+        )
+        .with_for_update()
+    ).all():
+        if issue.edition == "scheduled" and issue.window_end == cutoff:
+            recover_issue_output(db, issue)
+        elif issue.edition == "interim" and db.scalar(
+            select(AuditEntry.id).where(
+                AuditEntry.action == "digest.catchup_created",
+                AuditEntry.target_id == "daily-catchup-" + str(local.date()),
+                AuditEntry.details["issue_id"].as_string() == issue.id,
+            )
+        ):
+            recover_issue_output(db, issue)
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("汇总包含重复字段")
+        result[key] = value
+    return result
+
+
+def recover_section_boundary(directory, task):
+    if task.provider != "deepseek":
+        return
+    call_dir = directory / "article" / "call-1"
+    execution = json.loads((call_dir / "execution.json").read_text())
+    if not isinstance(execution, dict) or not (
+        execution.get("provider") == task.provider
+        and execution.get("model") == task.model
+        and execution.get("finish_reason") == "stop"
+        and execution.get("http_status") == 200
+        and execution.get("outcome") == "failed"
+    ):
+        return
+    if json.loads((call_dir / "source.json").read_text()) != task.source_snapshot:
+        return
+    body = (call_dir / "provider-content.txt").read_text()
+    if len(body) > 1_000_000:
+        return
+    try:
+        json.loads(body)
+        return
+    except json.JSONDecodeError:
+        pass
+    boundaries = list(re.finditer(r'\](?=\s*,\s*"insight"\s*:)', body))
+    if len(boundaries) != 1:
+        return
+    index = boundaries[0].end()
+    raw = json.loads(body[:index] + "}" + body[index:], object_pairs_hook=unique_fields)
+    return digests.DigestOutput.model_validate(raw)
+
+
+def recover_issue_output(db, issue):
+    if digests.latest_version(db, issue):
+        return
+    task = digests.latest_task(db, issue)
+    if (
+        not task
+        or not task.automatic
+        or task.status != "failed"
+        or task.error_code
+        not in (
+            "generation_error",
+            "invalid_json",
+        )
+    ):
+        return
+    member = valid_owner(db, task.requested_by)
+    if not member:
+        return
+    directory = settings.data_dir / "generations" / task.id / str(task.attempts)
+    try:
+        request = json.loads((directory / "request.json").read_text())
+        expected = dict(
+            task_id=task.id,
+            attempt=task.attempts,
+            source_hash=task.source_hash,
+            prompt_hash=task.prompt_hash,
+            provider=task.provider,
+            model=task.model,
+        )
+        if not isinstance(request, dict) or any(request.get(key) != value for key, value in expected.items()):
+            return
+        if task.error_code == "invalid_json":
+            output = recover_section_boundary(directory, task)
+            if output is None:
+                return
+        else:
+            raw = json.loads((directory / "response.json").read_text(), object_pairs_hook=unique_fields)
+            output, repaired = parse_output(raw, "daily")
+            if not repaired:
+                return
+        content = digests.validate_content(output.content.model_dump(mode="json"), task.source_snapshot)
+    except (OSError, ValueError, GenerationFailure):
+        return
+    checks = digests.source_checks(db, task.source_snapshot)
+    if checks["errors"]:
+        return
+    digests.audit(
+        db,
+        member,
+        "digest.output_recovered",
+        issue.id,
+        {
+            "task_id": task.id,
+            "attempt": task.attempts,
+            "previous_error": task.error_code,
+        },
+    )
+    task.error_code = task.error = None
+    save_generated(db, issue, task, member, output, content, checks)
 
 
 def catchup_daily(db, schedule, member, cfg):
@@ -233,6 +390,7 @@ def digest_tick():
                             setattr(schedule, "next_" + kind, digests.next_cutoff(due, kind, cfg))
                     except HTTPException as exc:
                         schedule.last_error = str(exc.detail)
+                recover_daily_output(db, cfg)
                 catchup_daily(db, schedule, member, cfg)
         db.commit()
         pending = db.scalars(select(DigestTask.id).where(DigestTask.status == "queued")).all()

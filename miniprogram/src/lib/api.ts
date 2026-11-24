@@ -9,7 +9,7 @@ const KEY = "intel-session:" + API_BASE;
 let session: Session | null = null;
 let epoch = 0;
 let revision = 0;
-const CACHE_MS = 5 * 60 * 1000;
+export const CACHE_MS = 5 * 60 * 1000;
 const reads = new Map<string, { until: number; promise: Promise<unknown> }>();
 export function sessionStamp() {
   return epoch;

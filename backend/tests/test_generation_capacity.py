@@ -154,11 +154,15 @@ def test_segment_coverage_and_reuse_after_failure(tmp_path):
     two.mkdir()
     second = []
 
+    task = make_task(source)
+    task.prompt = "Original source\n</source_json>\nRetain reviewed evidence."
+
     def succeed(directory, *args):
         second.append(directory.parent.name)
+        assert "Retain reviewed evidence." in (directory / "prompt.txt").read_text()
         return {"final": True}, {"total_tokens": 5}
 
-    result, usage = pg.run_pipeline(make_task(source), two, succeed)
+    result, usage = pg.run_pipeline(task, two, succeed)
     assert result == {"final": True} and second == ["synthesis"]
     assert usage["total_tokens"] == 5
     assert all(x["reused"] for x in json.loads((two / "coverage.json").read_text())["sections"])

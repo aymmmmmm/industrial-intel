@@ -376,6 +376,9 @@ def run_pipeline(task, run_dir: Path, provider):
                 generation.build_prompt(synthesis)
                 + "\n本次输入是所有全文分段的经核对摘录及笔记。只引用 blocks 中的连续摘录，不将笔记当成原文，不拼接跨摘录引用。保留负面结果和附录限定。\n"
             )
+            # The frozen prompt may carry the source review and draft after the original document.
+            # Keep that instruction when replacing the full document with verified section extracts.
+            prompt += task.prompt.partition("\n</source_json>\n")[2]
             raw = invoke(
                 run_dir / "synthesis", article_retry_feedback(run_dir, source) + prompt, task.output_schema
             )

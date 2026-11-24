@@ -59,6 +59,24 @@ def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, m
         recovery.recover_articles(db)
         assert len(list(db.scalars(select(GenerationTask)))) == 1
 
+        # A new independent check found a remaining issue in the revision we actually applied.
+        fresh = pass_article(db, article["id"])
+        fresh.result = dict(fresh.result, issues=[{"explanation": "仍需区分模拟与现场数据"}])
+        first_request = db.scalar(select(AuditEntry).where(AuditEntry.action == "article.repair_requested"))
+        first_request.created_at = AT.replace(hour=9)
+        db.commit()
+        recovery.recover_articles(db)
+        assert len(list(db.scalars(select(GenerationTask)))) == 1
+        first_request.created_at -= timedelta(days=1)
+        db.commit()
+        recovery.recover_articles(db)
+        db.commit()
+        followup = db.scalar(select(GenerationTask).where(GenerationTask.id != task.id))
+        assert followup and "仍需区分模拟与现场数据" in followup.prompt
+        assert '"existing_evidence"' in followup.prompt and "400 Hz" in followup.prompt
+        recovery.recover_articles(db)
+        assert len(list(db.scalars(select(GenerationTask)))) == 2
+
 
 def test_repair_respects_human_hold(parsed, monkeypatch):
     client, sessions, evidence = setup(parsed)

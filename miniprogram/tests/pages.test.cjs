@@ -1047,6 +1047,88 @@ test("today lists all recent publications and preserves the daily source selecti
   assert.doesNotMatch(page.dom.textContent, /TPT/);
 });
 
+test("today renders new articles before the daily detail arrives and retains the previous daily on timeout", async () => {
+  const date = "2026-11-23T16:05:00Z";
+  const section = {lead: "阶段摘要", blocks: []};
+  const daily = {id: "daily", title: "已发布日报", window_start: date, window_end: date};
+  let title = "原列表", delayed, delayDaily = false;
+  handler = (request) => {
+    if (request.url.endsWith("/overview")) return ok(request, {total: 1, unread: 1});
+    if (request.url.includes("/digests?")) return ok(request, {items: [daily]});
+    if (request.url.endsWith("/digests/daily")) {
+      if (delayDaily) { delayed = request; return; }
+      return ok(request, {content: {themes: []}, sources: []});
+    }
+    return ok(request, {total: 1, items: [{
+      id: title, first_published_at: date,
+      content: {title, source_date: "2026-11-13", category: "phm", summary: {}, reading: section, insight: section},
+    }]});
+  };
+  const page = mount("today");
+  await page.instance.onShow();
+  title = "刚发布的文章";
+  delayDaily = true;
+  const refresh = page.instance.onPullDownRefresh();
+  await simulate.sleep(0);
+  assert.match(page.dom.textContent, /刚发布的文章/);
+  assert.match(page.dom.textContent, /应用发布：2026-11-24/);
+  assert.match(page.dom.textContent, /原文日期：2026-11-13/);
+  await page.instance.changeMode({currentTarget: {dataset: {id: "daily"}}});
+  delayed.fail({errMsg: "request:fail timeout"});
+  await refresh;
+  assert.equal(page.data.mode, "daily");
+  assert.match(page.dom.textContent, /请求超时/);
+  assert.match(page.dom.textContent, /当前显示上次加载的内容/);
+  assert.match(page.dom.textContent, /已发布日报/);
+  await page.instance.changeMode({currentTarget: {dataset: {id: "latest"}}});
+  assert.match(page.dom.textContent, /刚发布的文章/);
+  assert.doesNotMatch(page.dom.textContent, /请求超时/);
+});
+
+test("daily remains readable when latest and overview fail, and switching to expired latest fetches new articles", async () => {
+  const now = Date.now;
+  let time = now(), failure = true, title = "第一篇", listRequests = 0;
+  const date = "2026-11-24T00:30:00Z";
+  Date.now = () => time;
+  try {
+    handler = (request) => {
+      if (request.url.includes("/digests?")) return ok(request, {items: [{id: "d", title: "日报可读", window_start: date, window_end: date}]});
+      if (request.url.endsWith("/digests/d")) return ok(request, {sources: [], content: {themes: []}});
+      if (request.url.endsWith("/overview")) {
+        if (failure) return request.fail({errMsg: "request:fail timeout"});
+        return ok(request, {total: 1, unread: 1});
+      }
+      listRequests++;
+      if (failure) return request.success({statusCode: 503, data: {}});
+      return ok(request, {total: 1, items: [{id: title, content: {title, category: "phm", summary: {}}}]});
+    };
+    const page = mount("today");
+    const select = (id) => page.instance.changeMode({currentTarget: {dataset: {id}}});
+    await page.instance.onShow();
+    assert.match(page.dom.textContent, /服务器暂时不可用/);
+    assert.match(page.dom.textContent, /文章统计：请求超时/);
+    assert.doesNotMatch(page.dom.textContent, /暂无已发布文章/);
+    await select("daily");
+    assert.match(page.dom.textContent, /日报可读/);
+    failure = false;
+    await select("latest");
+    assert.match(page.dom.textContent, /第一篇/);
+    const freshRequests = listRequests;
+    await select("daily");
+    await select("latest");
+    assert.equal(listRequests, freshRequests);
+    title = "第二篇";
+    await select("daily");
+    time += 5 * 60000 + 1;
+    await select("latest");
+    assert.equal(listRequests, freshRequests + 1);
+    assert.match(page.dom.textContent, /第二篇/);
+    assert.doesNotMatch(page.dom.textContent, /第一篇/);
+  } finally {
+    Date.now = now;
+  }
+});
+
 test("versioned article figures share a same-origin request, credit the source and survive image failure", async () => {
   const {readPhoto} = require("../dist/lib/source-photo");
   const path = "/api/reader/articles/a/images/rev1/plot.png";

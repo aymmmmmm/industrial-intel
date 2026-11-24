@@ -1,7 +1,9 @@
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from app import digests as d, digest_worker as dw, worker
@@ -105,6 +107,131 @@ def execute(env, issue, monkeypatch, mutation=None):
     monkeypatch.setattr(worker, "run_codex", provider)
     dw.generate_digest.run(issue["task"]["id"])
     return calls
+
+
+def test_only_empty_daily_section_lead_extra_is_ignored():
+    raw = output({"kind": "daily", "articles": [{"id": "a", "sources": [{"id": "e"}]}]})
+    section = raw["content"]["themes"][0]["reading"]
+    section["lead_extra"] = None
+    parsed, repaired = dw.parse_output(raw, "daily")
+    assert repaired and parsed.content.themes[0].reading.lead == section["lead"]
+    assert "lead_extra" in section
+    with pytest.raises(ValidationError):
+        dw.parse_output(raw, "weekly")
+    section["lead_extra"] = "须保留的正文"
+    with pytest.raises(ValidationError):
+        dw.parse_output(raw, "daily")
+    section["lead_extra"] = None
+    section["other"] = None
+    with pytest.raises(ValidationError):
+        dw.parse_output(raw, "daily")
+
+
+def test_daily_tick_recovers_only_matching_saved_output_once(published, monkeypatch):
+    client, sessions, _, _, _ = published
+    issue = create(published)
+    client.put("/api/admin/digests/schedule", json={"enabled": True, "config": {}}).raise_for_status()
+    with sessions() as db:
+        task = db.get(DigestTask, issue["task"]["id"])
+        task.status, task.error_code, task.automatic, task.attempts = "failed", "generation_error", True, 1
+        task.usage = {"input_tokens": 75}
+        directory = dw.generation.prepare_run(task)
+        raw = output(task.source_snapshot)
+        raw["content"]["themes"][0]["reading"]["lead_extra"] = None
+        raw["warnings"] = ["仍需核对的限制"]
+        (directory / "response.json").write_text(json.dumps(raw))
+        local_now = db.get(DigestIssue, issue["id"]).window_end + timedelta(minutes=5)
+        db.commit()
+    monkeypatch.setattr(dw, "now", lambda: local_now)
+    request = json.loads((directory / "request.json").read_text())
+    (directory / "request.json").write_text(json.dumps({**request, "source_hash": "wrong"}))
+    dw.digest_tick.run()
+    with sessions() as db:
+        assert db.get(DigestTask, task.id).status == "failed"
+    (directory / "request.json").write_text(json.dumps(request))
+    dw.digest_tick.run()
+    dw.digest_tick.run()
+    with sessions() as db:
+        recovered = db.get(DigestTask, task.id)
+        assert recovered.status == "succeeded" and recovered.attempts == 1
+        assert recovered.usage == {"input_tokens": 75} and recovered.error_code is None
+        assert recovered.validation["generation_warnings"] == raw["warnings"]
+        assert db.scalar(select(func.count()).select_from(DigestVersion)) == 1
+        assert db.get(DigestIssue, issue["id"]).published_version is None
+        assert db.scalar(select(func.count()).where(AuditEntry.action == "digest.output_recovered")) == 1
+
+
+def test_daily_tick_recovers_recorded_catchup_without_replacing_evidence(published, monkeypatch):
+    client, sessions, ids, _, _ = published
+    issue = create(published)
+    client.put("/api/admin/digests/schedule", json={"enabled": True, "config": {}}).raise_for_status()
+    with sessions() as db:
+        task = db.get(DigestTask, issue["task"]["id"])
+        task.status, task.error_code, task.automatic, task.attempts = "failed", "invalid_json", True, 1
+        task.provider = "deepseek"
+        digest = db.get(DigestIssue, issue["id"])
+        digest.window_end += timedelta(minutes=4)
+        local_now = digest.window_end + timedelta(minutes=1)
+        digest.edition = "interim"
+        task.source_snapshot = {**task.source_snapshot, "edition": "interim"}
+        directory = dw.generation.prepare_run(task)
+        call_dir = directory / "article" / "call-1"
+        call_dir.mkdir(parents=True)
+        (call_dir / "execution.json").write_text(
+            json.dumps(
+                dict(
+                    provider=task.provider,
+                    model=task.model,
+                    finish_reason="stop",
+                    http_status=200,
+                    outcome="failed",
+                )
+            )
+        )
+        (call_dir / "source.json").write_text(json.dumps(task.source_snapshot))
+        raw = output(task.source_snapshot)
+        raw["warnings"] = ["仅有示例，未做现场验证"]
+        body = json.dumps(raw).replace(']}, "insight":', '], "insight":', 1)
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(body)
+        path = call_dir / "provider-content.txt"
+        path.write_text(body)
+        db.commit()
+    monkeypatch.setattr(dw, "now", lambda: local_now)
+    dw.digest_tick.run()
+    with sessions() as db:
+        assert db.get(DigestTask, task.id).status == "failed"
+        db.add(
+            AuditEntry(
+                action="digest.catchup_created",
+                target_id="daily-catchup-" + str(local_now.astimezone(d.TZ).date()),
+                details={"issue_id": issue["id"]},
+                member_id=ids["admin"],
+            )
+        )
+        db.commit()
+    path.write_text(
+        body.replace(
+            raw["content"]["themes"][0]["reading"]["blocks"][0]["evidence_ids"][0], "invalid-evidence"
+        )
+    )
+    dw.digest_tick.run()
+    with sessions() as db:
+        assert not d.latest_version(db, db.get(DigestIssue, issue["id"]))
+    path.write_text(body)
+    dw.digest_tick.run()
+    dw.digest_tick.run()
+    with sessions() as db:
+        recovered = db.get(DigestTask, task.id)
+        assert recovered.status == "succeeded" and recovered.attempts == 1
+        assert recovered.validation["generation_warnings"] == raw["warnings"]
+        assert db.get(DigestIssue, issue["id"]).published_version is None
+        saved = db.scalar(select(DigestVersion)).content
+        assert saved == {
+            **d.DigestContent.model_validate(raw["content"]).model_dump(mode="json"),
+            "title": f"{local_now.astimezone(d.TZ):%Y-%m-%d} 测试期次汇总",
+        }
+        assert db.scalar(select(func.count()).where(AuditEntry.action == "digest.output_recovered")) == 1
 
 
 def test_calendar_workdays_weekly_and_half_open(monkeypatch):
@@ -495,3 +622,77 @@ def test_guest_digest_visibility_matches_published_version(published, monkeypatc
         client.post(route + "/withdraw", json={"expected_revision": response.json()["revision"]}).status_code
         == 401
     )
+
+
+def test_public_automatic_daily_title_uses_cutoff_and_keeps_manual_titles(published, monkeypatch):
+    client, sessions, _, _, _ = published
+    issue = create(published)
+    route = "/api/admin/digests/" + issue["id"]
+    reader = "/api/digests/" + issue["id"]
+    raw_title = "2026-11-23 工业情报每日摘要（北京时间）：上周统计"
+    theme_title = "截至 2026-11-23 的统计"
+    canonical = "2026-11-24 工业情报每日摘要（北京时间）：上周统计"
+    with sessions() as db:
+        digest = db.get(DigestIssue, issue["id"])
+        digest.window_end = datetime(2026, 11, 23, 23, 30, tzinfo=timezone.utc)
+        db.get(DigestTask, issue["task"]["id"]).automatic = True
+        db.commit()
+
+    def model_title(raw):
+        raw["content"]["title"] = raw_title
+        raw["content"]["themes"][0]["title"] = theme_title
+
+    execute(published, issue, monkeypatch, model_title)
+    details = client.get(route).json()
+    assert details["content"]["title"] == canonical
+    with sessions() as db:
+        version = db.scalar(select(DigestVersion))
+        assert version.content["title"] == canonical
+        version.content = {**version.content, "title": raw_title}
+        db.commit()
+
+    def publish(revision):
+        response = client.post(
+            route + "/publish", json={"expected_revision": revision, "evidence_reviewed": True}
+        )
+        response.raise_for_status()
+        return response.json()
+
+    published_details = publish(details["revision"])
+    client.post("/api/auth/logout")
+    assert client.get("/api/digests?compact=true").json()["items"][0]["title"] == canonical
+    assert client.get("/api/digests").json()["items"][0]["content"]["title"] == canonical
+    public_content = client.get(reader).json()["content"]
+    assert public_content["title"] == canonical and public_content["themes"][0]["title"] == theme_title
+    with sessions() as db:
+        assert db.scalar(select(DigestVersion)).content["title"] == raw_title
+    sign_in(client)
+    edited_title = "11月下旬专题：截至 11月23日 的统计"
+    edit = client.put(
+        route,
+        json={
+            "expected_revision": published_details["revision"],
+            "content": {**public_content, "title": edited_title},
+        },
+    ).json()
+    publish(edit["revision"])
+    assert client.get(reader).json()["content"]["title"] == edited_title
+    with sessions() as db:
+        obj = db.get(DigestIssue, issue["id"])
+        version = d.latest_version(db, obj)
+        repair_body = {**version.content, "title": "2026年11月23日每日摘要：修订专题"}
+        version.content = repair_body
+        db.add(
+            AuditEntry(
+                member_id=version.author_id,
+                action="digest.repair",
+                target_id=obj.id,
+                details={
+                    "version": version.number,
+                    "task_id": version.task_id,
+                    "content_hash": d.generation.prompt_hash(d.generation.serialize(repair_body)),
+                },
+            )
+        )
+        db.commit()
+    assert client.get(reader).json()["content"]["title"] == "2026年11月24日每日摘要：修订专题"

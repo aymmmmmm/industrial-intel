@@ -65,6 +65,7 @@ export interface Article {
   favorite?: boolean;
   categoryName?: string;
   displayDate?: string;
+  publishedDate?: string;
 }
 export interface Topic {
   id: string;

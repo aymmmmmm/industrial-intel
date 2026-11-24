@@ -1,6 +1,7 @@
 """Calendar periods, approved-version snapshots, and reviewed digest versions."""
 
 import json
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -320,6 +321,22 @@ def latest_task(db, issue):
     )
 
 
+def automatic_daily_title(issue):
+    end = utc(issue.window_end).astimezone(TZ)
+    if issue.edition == "interim":
+        return f"{end:%Y-%m-%d} 工业情报阶段摘要（截至北京时间 {end:%H:%M}）"
+    return f"{end:%Y-%m-%d} 工业情报每日摘要（北京时间）"
+
+
+def reader_daily_title(issue, stored):
+    end = utc(issue.window_end).astimezone(TZ)
+    dated = re.match(r"^(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)", stored)
+    if dated:
+        prefix = f"{end.year}年{end.month}月{end.day}日" if "年" in dated[0] else f"{end:%Y-%m-%d}"
+        return prefix + stored[dated.end() :]
+    return f"{end:%Y-%m-%d} {stored}"
+
+
 def new_task(db, issue, member, automatic=False):
     active = db.scalar(
         select(DigestTask).where(
@@ -337,6 +354,10 @@ def new_task(db, issue, member, automatic=False):
     instructions = PROMPT
     if issue.kind == "daily":
         instructions += DAILY_WARNINGS_INSTRUCTIONS
+        if automatic:
+            instructions += (
+                f"本期标题固定为「{automatic_daily_title(issue)}」。正文保留来源原始日期与统计区间。\n"
+            )
     prompt = instructions + "\n<source_json>\n" + generation.serialize(source) + "\n</source_json>\n"
     task = DigestTask(
         issue_id=issue.id,
@@ -386,8 +407,10 @@ def create_issue(db, kind, start, end, member, automatic=False, edition="schedul
     return issue, new_task(db, issue, member, automatic)
 
 
-def save_version(db, issue, task, content, member):
+def save_version(db, issue, task, content, member, *, generated=False):
     old = latest_version(db, issue)
+    if issue.kind == "daily" and task.automatic and generated:
+        content = {**content, "title": reader_daily_title(issue, content["title"])}
     version = DigestVersion(
         issue_id=issue.id,
         number=old.number + 1 if old else 1,
@@ -445,6 +468,21 @@ def issue_data(db, issue, public=False):
     checks = source_checks(db, snapshot)
     if public and (issue.status != "published" or not version or checks["errors"]):
         raise HTTPException(404, "汇总未发布或来源已撤回")
+    content = version.content if version else None
+    if content and task.automatic and issue.kind == "daily":
+        if version.number == 1 or db.scalar(
+            select(AuditEntry.id)
+            .where(
+                AuditEntry.action == "digest.repair",
+                AuditEntry.target_id == issue.id,
+                AuditEntry.details["version"].as_integer() == version.number,
+                AuditEntry.details["task_id"].as_string() == task.id,
+                AuditEntry.details["content_hash"].as_string()
+                == generation.prompt_hash(generation.serialize(version.content)),
+            )
+            .limit(1)
+        ):
+            content = {**content, "title": reader_daily_title(issue, content["title"])}
     result = {
         k: getattr(issue, k)
         for k in (
@@ -463,7 +501,7 @@ def issue_data(db, issue, public=False):
     }
     result.update(
         version=version.number if version else None,
-        content=version.content if version else None,
+        content=content,
         sources=snapshot["articles"],
         checks=checks,
     )

@@ -10,14 +10,16 @@
   <button class="tab {{mode === 'daily' ? 'active' : ''}}"
     data-id="daily" bindtap="changeMode">每日摘要</button>
 </view>
+<page-state wx:if="{{overviewError && !authRequired}}"
+  error="{{'文章统计：' + overviewError}}" has-content="{{!!overview}}" bindretry="retry" />
 <page-state
-  loading="{{loading}}"
-  has-content="{{hasContent}}"
-  error="{{error}}"
+  loading="{{mode === 'latest' ? loading : dailyLoading}}"
+  has-content="{{mode === 'latest' ? hasContent : dailyReady}}"
+  error="{{authRequired || mode === 'latest' ? error : dailyError}}"
   auth-required="{{authRequired}}"
   bindretry="retry"
 />
-<block wx:if="{{!authRequired && hasContent}}"
+<block wx:if="{{!authRequired && (mode === 'latest' ? hasContent : dailyReady)}}"
   ><view wx:if="{{mode === 'daily'}}" class="stack"
     ><button
       wx:if="{{daily}}"

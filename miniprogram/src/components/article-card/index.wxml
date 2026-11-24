@@ -12,9 +12,9 @@
     ></view
   >
   <view class="meta"
-    >{{article.displayDate}} · {{article.content.publisher ||
-    '机构未注明'}}</view
+    >应用发布：{{article.publishedDate}} · 原文日期：{{article.displayDate}}</view
   >
+  <view wx:if="{{article.content.publisher}}" class="meta">{{article.content.publisher}}</view>
   <view class="headline">
     <view class="title">{{article.content.title}}</view>
     <source-photo wx:if="{{article.images.length && article.images[0].url !== failedImageUrl}}"

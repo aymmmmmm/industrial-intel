@@ -163,6 +163,32 @@ def test_pipeline_real_state_transitions_and_idempotency(pipeline, monkeypatch):
         assert client.get("/api/articles/" + article.id).status_code == 404
 
 
+def test_daily_budget_covers_publishers_and_prefers_newer_originals(pipeline, monkeypatch):
+    _, sessions, _, _ = pipeline
+    monkeypatch.setattr(settings, "collection_daily_generation_limit", 2)
+    discover(pipeline, monkeypatch, ("a", "b", "c", "d"))
+    cw.reconcile()
+    import_items(pipeline, monkeypatch, unique=True)
+    today = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
+    with sessions() as db:
+        items = db.scalars(select(CollectionItem).order_by(CollectionItem.title)).all()
+        for index, (item, publisher, age) in enumerate(
+            zip(items, ["arXiv", "arXiv", "arXiv", "PHM"], [9, 2, 1, 3], strict=True)
+        ):
+            item.config = {**item.config, "publisher": publisher}
+            item.created_at = now() - timedelta(days=10 - index)
+            item.listed_date = None
+            task = db.get(ImportTask, item.import_id)
+            db.get(DocumentVersion, task.version_id).published_date = today - timedelta(days=age)
+        db.commit()
+    cw.reconcile()
+    with sessions() as db:
+        assert [
+            item.status for item in db.scalars(select(CollectionItem).order_by(CollectionItem.title))
+        ] == ["budget_wait", "budget_wait", "generating", "generating"]
+        assert db.get(CollectionBudget, today).reserved == 2
+
+
 def test_identical_body_and_budget_limit(pipeline, monkeypatch):
     _, sessions, _, _ = pipeline
     discover(pipeline, monkeypatch, ("a", "b"))
