@@ -3,6 +3,7 @@ import {
   CACHE_MS,
   cacheStamp,
   invalidateReads,
+  hasSession,
   query,
   refreshList,
   request,
@@ -82,6 +83,7 @@ Component({
   data: {
     ...statusData,
     mode: "latest",
+    signedIn: false,
     category: "",
     categories,
     items: [] as Article[],
@@ -172,6 +174,7 @@ Component({
       refreshes.set(this, current);
       const newSession = saved?.session !== current.session;
       this.setData({
+        signedIn: hasSession(),
         ...(newSession || saved?.category !== current.category
           ? { items: [], total: 0, hasContent: false, scrollTop: 0 }
           : {}),

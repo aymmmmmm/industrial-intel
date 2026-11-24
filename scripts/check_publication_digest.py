@@ -115,9 +115,11 @@ def report(db, day):
             db, "daily", issue.window_start, issue.window_end
         )
         ids = [a["id"] for a in task.source_snapshot["articles"]]
-        expected_ids = {a["id"] for a in expected["articles"]}
+        is_card_edition = task.prompt_version == digests.DAILY_CARDS_VERSION
+        previous_events = digests.published_daily_events(db, issue, as_of=task.created_at) if is_card_edition else set()
+        expected_ids = {a["id"] for a in expected["articles"] if a.get("event_id") not in previous_events}
         result["source_article_ids"] = ids
-        result["excluded"] = expected["excluded"]
+        result["excluded"] = task.source_snapshot.get("excluded", []) if is_card_edition else expected["excluded"]
         if len(ids) != len(set(ids)):
             result["errors"].append("日报来源有重复文章")
         if set(ids) != expected_ids:
@@ -140,11 +142,13 @@ def report(db, day):
         if task
         and task.automatic
         and task.status == "succeeded"
-        and bool(result["automatic_publications"])
+        and (bool(result["automatic_publications"]) or task.prompt_version == digests.DAILY_CARDS_VERSION)
         and result["digest_automatically_published"]
         and not result["errors"]
         else "needs_review"
     )
+    if task and task.automatic and task.status == "empty" and not ids and not expected_ids and not result["errors"]:
+        result["status"] = "empty"
     result["publication_verified"] = bool(result["automatic_publications"])
     result["digest_published"] = issue.status == "published"
     return result
@@ -160,7 +164,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(value, ensure_ascii=False, indent=2))
     print(json.dumps(value, ensure_ascii=False))
-    return 0 if value["status"] in {"passed", "pending"} else 1
+    return 0 if value["status"] in {"passed", "pending", "empty"} else 1
 
 
 if __name__ == "__main__":

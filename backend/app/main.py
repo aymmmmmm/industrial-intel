@@ -21,6 +21,7 @@ from .generation_api import router as generation_router
 from .collection_api import router as collection_router
 from .digest_api import router as digest_router
 from .reader import router as reader_router
+from .reader_snapshot import router as reader_snapshot_router
 from .auth import check_origin, hash_password, require_admin, require_member, token_hash, utc, verify_password
 from .config import settings
 from .content import article_data, audit, check_revision, evidence_data, latest_version, publication_checks
@@ -64,6 +65,7 @@ app.include_router(generation_router)
 app.include_router(collection_router)
 app.include_router(digest_router)
 app.include_router(reader_router)
+app.include_router(reader_snapshot_router)
 app.include_router(operations_router)
 app.include_router(observation_router)
 DUMMY_PASSWORD = hash_password(secrets.token_urlsafe(24))

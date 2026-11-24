@@ -64,6 +64,7 @@ export interface Article {
   content: Content;
   sources: Evidence[];
   first_published_at: string;
+  readStateKnown?: boolean;
   read_at?: string | null;
   favorite?: boolean;
   categoryName?: string;

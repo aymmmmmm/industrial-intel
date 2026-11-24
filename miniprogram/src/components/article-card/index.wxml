@@ -7,7 +7,7 @@
   <view class="row"
     ><text class="category {{article.content.category}}"
       >● {{article.categoryName}}</text
-    ><text class="read-state {{article.read_at ? '' : 'unread'}}"
+    ><text wx:if="{{article.readStateKnown}}" class="read-state {{article.read_at ? '' : 'unread'}}"
       >{{article.read_at ? '已读' : '未读'}}</text
     ></view
   >

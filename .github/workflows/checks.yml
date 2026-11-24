@@ -43,7 +43,7 @@ jobs:
         run: uv sync --frozen
       - name: Static checks
         working-directory: backend
-        run: uv run --frozen ruff check app tests ../scripts/release_manifest.py ../scripts/verify_release_restore.py ../scripts/runtime_audit.py ../scripts/check_publication_digest.py
+        run: uv run --frozen ruff check app tests ../scripts/release_manifest.py ../scripts/verify_release_restore.py ../scripts/runtime_audit.py ../scripts/check_publication_digest.py ../scripts/observe_reader_delivery.py
       - name: Isolated SQLite tests
         working-directory: backend
         run: uv run --frozen pytest -q --junitxml=../artifacts/ci/sqlite.xml
@@ -89,7 +89,7 @@ jobs:
           npm run typecheck --prefix miniprogram
           npm test --prefix miniprogram
       - name: Release source manifest
-        run: python3 scripts/release_manifest.py --phone-version 0.1.5 --output artifacts/ci/release-manifest.json
+        run: python3 scripts/release_manifest.py --phone-version 0.1.10 --output artifacts/ci/release-manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checked-builds

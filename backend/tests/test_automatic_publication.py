@@ -184,8 +184,8 @@ def pass_digest(sessions, cid, monkeypatch, generation_warnings=()):
 
         source = json.loads((directory / "source.json").read_text())
         assert source["digest_sources"]["articles"] and source["documents"]
-        expected_coverage = "webpage" if kind == "daily" else "cited_blocks"
-        assert source["documents"][0]["coverage"] == expected_coverage
+        expected_coverage = {"webpage"} if kind == "daily" else {"cited_blocks", "all_blocks"}
+        assert source["documents"][0]["coverage"] in expected_coverage
         assert source.get("generation_warnings", []) == list(generation_warnings)
         if generation_warnings:
             assert "正文已准确交代" in (directory / "prompt.txt").read_text()
@@ -252,7 +252,7 @@ def test_daily_repair_requires_matching_audit_and_fresh_check(published, monkeyp
 @pytest.mark.parametrize("kind", ["daily", "weekly"])
 def test_digest_generate_check_publish_and_no_duplicate_notification(published, monkeypatch, kind):
     client, sessions, _, aid, _ = published
-    warnings = ["结论适用于文中工况，正文已交代适用范围。"] if kind == "daily" else []
+    warnings = ["结论适用于文中工况，正文已交代适用范围。"]
     issue, cid = ready_digest(published, monkeypatch, kind, generation_warnings=warnings)
     with sessions() as db:
         assert auto.publish_digests(db, now()) == []
@@ -380,7 +380,7 @@ def test_daily_generation_warning_confirmed_by_independent_review_stays_draft(pu
         )
 
 
-def test_weekly_generation_warning_remains_blocked(published, monkeypatch):
+def test_weekly_new_warning_invalidates_earlier_check(published, monkeypatch):
     _, sessions, _, _, _ = published
     issue, cid = ready_digest(published, monkeypatch, kind="weekly")
     pass_digest(sessions, cid, monkeypatch)
@@ -392,7 +392,7 @@ def test_weekly_generation_warning_remains_blocked(published, monkeypatch):
         obj = db.get(DigestIssue, issue["id"])
         assert (
             auto.digest_state(db, obj, digests.latest_version(db, obj))["reason"]
-            == "生成存在待核对事项：周报口径待核对"
+            == "正文或来源已变化，旧检查结果不能放行"
         )
 
 
@@ -406,7 +406,7 @@ def test_policy_is_admin_only_and_resume_keeps_start(admin):
     assert client.put("/api/admin/publication/automatic", json={"enabled": False}).status_code == 403
 
 
-def test_oversized_scheduled_digest_keeps_full_input_and_advances(published, monkeypatch):
+def test_scheduled_daily_keeps_full_input_without_model_budget_and_advances(published, monkeypatch):
     from app import digest_worker
     from app.models import DigestSchedule
 
@@ -432,8 +432,8 @@ def test_oversized_scheduled_digest_keeps_full_input_and_advances(published, mon
     digest_worker.digest_tick.run()
     with sessions() as db:
         tasks = list(db.scalars(select(DigestTask)))
-        assert len(tasks) == 1 and tasks[0].status == "failed"
-        assert tasks[0].error_code == "source_too_long" and tasks[0].attempts == 0
+        assert len(tasks) == 1 and tasks[0].status == "succeeded"
+        assert tasks[0].provider == "local" and tasks[0].usage is None
         assert tasks[0].source_snapshot["articles"][0]["id"] == aid
         assert db.get(DigestSchedule, "team").next_daily > end
 

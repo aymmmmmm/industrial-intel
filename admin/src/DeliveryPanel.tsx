@@ -13,15 +13,25 @@ type Data = {
   configured: boolean;
   message: string;
   sending_enabled: boolean;
+  readiness?: Record<
+    string,
+    {
+      template: boolean;
+      subscribers: number;
+      bound: number;
+      authorized: number;
+      ready: number;
+    }
+  >;
   items: Item[];
 };
 const statuses: Record<string, string> = {
   queued: "等待发送",
   blocked: "等待配置或授权",
   sending: "发送中",
-  sent: "已发送",
+  sent: "微信已受理",
   failed: "确定失败",
-  unknown: "送达未知",
+  unknown: "发送结果未知",
   cancelled: "已取消",
 };
 export function DeliveryPanel() {
@@ -58,9 +68,41 @@ export function DeliveryPanel() {
       )}
       <section className="card">
         <p>{data?.message || "正在读取通知配置…"}</p>
-        <p>
-          日报、周报发布后进入通知队列。重要文章由管理员选择通知；仅向已开启相应偏好且有一次性授权的阅读账号发送。
-        </p>
+        {data?.readiness && (
+          <table>
+            <thead>
+              <tr>
+                <th>通知类型</th>
+                <th>模板</th>
+                <th>开启偏好人数</th>
+                <th>已绑定微信</th>
+                <th>有可用授权</th>
+                <th>可发送人数</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries({
+                daily: "日报",
+                weekly: "周报",
+                major: "重要文章",
+              }).map(([key, label]) => {
+                const r = data.readiness?.[key];
+                return (
+                  r && (
+                    <tr key={key}>
+                      <td>{label}</td>
+                      <td>{r.template ? "已配置" : "待配置"}</td>
+                      <td>{r.subscribers}</td>
+                      <td>{r.bound}</td>
+                      <td>{r.authorized}</td>
+                      <td>{r.ready}</td>
+                    </tr>
+                  )
+                );
+              })}
+            </tbody>
+          </table>
+        )}
         <div className="row">
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="major">重要文章</option>

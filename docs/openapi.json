@@ -3651,7 +3651,7 @@
         "properties": {
           "title": {
             "type": "string",
-            "maxLength": 250,
+            "maxLength": 300,
             "minLength": 1,
             "title": "Title"
           },

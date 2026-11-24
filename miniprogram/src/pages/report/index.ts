@@ -1,4 +1,4 @@
-import { request } from "../../lib/api";
+import { hasSession, request, sessionStamp } from "../../lib/api";
 import { Report, Evidence, Overview, Tap } from "../../lib/types";
 import {
   statusData,
@@ -8,6 +8,7 @@ import {
   failure,
   report,
 } from "../../lib/view";
+const refreshes = new WeakMap<object, object>();
 Component({
   data: {
     ...statusData,
@@ -20,6 +21,9 @@ Component({
     onLoad(q: Record<string, string>) {
       this.setData({ id: q.id || "" });
     },
+    onUnload() {
+      refreshes.delete(this);
+    },
     async onShow() {
       await this.showCached();
     },
@@ -31,6 +35,11 @@ Component({
       }
     },
     async refresh() {
+      const id = this.data.id;
+      const epoch = sessionStamp();
+      const refresh = {};
+      refreshes.set(this, refresh);
+      const current = () => refreshes.get(this) === refresh && this.data.id === id && sessionStamp() === epoch;
       beginRefresh(this);
 
       this.setData({
@@ -40,17 +49,24 @@ Component({
         source: null,
       });
       try {
-        const [r, overview] = await Promise.all([
-          request<Report>("/digests/" + encodeURIComponent(this.data.id)),
-          request<Overview>("/reader/overview"),
-        ]);
-        r.sources = r.sources.map((a) => ({
-          ...a,
-          ...overview.article_states?.[a.id],
-        }));
+        const r = await request<Report>("/digests/" + encodeURIComponent(id));
+        if (!current()) return;
         this.setData({ value: report(r), loading: false });
         completeRefresh(this);
+        if (hasSession()) {
+          void request<Overview>("/reader/overview").then((overview) => {
+            if (!current() || !overview.article_states) return;
+            const sources = r.sources.map((a) => ({
+              ...a,
+              ...overview.article_states?.[a.id],
+            }));
+            this.setData({ value: report({ ...r, sources }) });
+          }).catch(() => {
+            // The report remains readable when personal statistics are unavailable.
+          });
+        }
       } catch (e) {
+        if (refreshes.get(this) !== refresh || this.data.id !== id) return;
         failure(this, e);
       }
     },

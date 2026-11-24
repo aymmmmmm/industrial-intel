@@ -11,11 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field, field_validator
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
+from . import discovery_official as official
 from .auth import require_admin
 from .content import audit
 from .db import get_db, SessionLocal
 from .extraction import canonical_url, download, ImportFailure
-from .models import DiscoverySearch, DiscoveryCandidate, ImportTask, Member, AuditEntry, now
+from .models import DiscoverySearch, DiscoveryCandidate, ImportTask, Member, AuditEntry, CollectionPlan, now
 from .schemas import StrictModel, Category
 from .paper_source import paper_identity
 from .worker import celery, dispatch
@@ -148,7 +149,9 @@ def check(search_id: str, member: Member = Depends(require_admin), db: Session =
 
 
 class Review(StrictModel):
-    action: Literal["import", "dismiss", "defer"]
+    action: Literal["import", "dismiss", "defer", "admit_official"]
+    publisher: str = Field(default="", max_length=150)
+    official_listing: str = Field(default="", max_length=2048)
     note: str = Field(default="", max_length=1000)
     original_url: str = Field(default="", max_length=2048)
 
@@ -162,7 +165,24 @@ def review(
         raise HTTPException(404, "候选来源不存在")
     if c.status != "pending":
         return {"status": c.status, "import_id": c.import_id}
-    if data.action == "dismiss":
+    item = None
+    if data.action == "admit_official":
+        search = db.get(DiscoverySearch, c.search_id)
+        if search.category in {"timeseries", "phm"}:
+            raise HTTPException(422, "此入口用于厂商公告，论文请核对原文后导入")
+        try:
+            item = official.admit(
+                db,
+                c,
+                member,
+                publisher=data.publisher,
+                listing=data.official_listing,
+                original=data.original_url,
+                category=search.category,
+            )
+        except ImportFailure as exc:
+            raise HTTPException(422, str(exc)) from None
+    elif data.action == "dismiss":
         c.status = "dismissed"
     elif data.action == "import":
         if not data.original_url.strip():
@@ -183,10 +203,19 @@ def review(
         member,
         "discovery.review",
         c.id,
-        {"action": data.action, "note": data.note, "original_url": c.original_url},
+        {
+            "action": data.action,
+            "note": data.note,
+            "original_url": c.original_url,
+            **(
+                {"item_id": item.id, "official_listing": data.official_listing, "publisher": data.publisher}
+                if item
+                else {}
+            ),
+        },
     )
     db.commit()
-    if c.import_id:
+    if c.import_id and data.action == "import":
         dispatch(c.import_id)
     return {"status": c.status, "import_id": c.import_id}
 
@@ -238,6 +267,62 @@ def search_results(query, provider):
     return results
 
 
+def admit_known_announcements(db, search, member, hits):
+    if not hits:
+        return
+    plans = db.scalars(
+        select(CollectionPlan).where(
+            CollectionPlan.enabled.is_(True),
+            CollectionPlan.config["adapter"].as_string() == "discovery",
+            CollectionPlan.config["category"].as_string() == search.category,
+        )
+    )
+    for plan in plans:
+        listing = plan.config["url"]
+        origin = urlsplit(listing).netloc
+        # An external search headline can corroborate a known publisher only when it names that publisher.
+        matched = [
+            c
+            for c in hits
+            if c.status == "pending"
+            and (
+                urlsplit(c.url).netloc == origin or plan.config["publisher"].casefold() in c.title.casefold()
+            )
+        ]
+        if not matched or not official.collection.valid_owner(db, plan):
+            continue
+        try:
+            links, raw = official.listing_links(listing)
+        except (ImportFailure, OSError):
+            continue
+        for candidate in matched:
+            original = official.original_for_hit(candidate, listing, links)
+            if original:
+                item = official.admit(
+                    db,
+                    candidate,
+                    member,
+                    publisher=plan.config["publisher"],
+                    listing=listing,
+                    original=original,
+                    category=search.category,
+                    proof=(links, raw),
+                    plan=plan,
+                )
+                audit(
+                    db,
+                    member,
+                    "discovery.review",
+                    candidate.id,
+                    {
+                        "action": "admit_official",
+                        "item_id": item.id,
+                        "official_listing": listing,
+                        "note": "搜索原文已在核实过的发布机构官网公告栏目中找到",
+                    },
+                )
+
+
 def run(search_id):
     with SessionLocal() as db:
         s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
@@ -255,33 +340,38 @@ def run(search_id):
         results = search_results(query, provider)
         with SessionLocal() as db:
             s = db.scalar(select(DiscoverySearch).where(DiscoverySearch.id == search_id).with_for_update())
+            hits = []
             for result in results:
                 try:
                     url = canonical_url(result["url"])
                 except ImportFailure:
                     continue
                 key = hashlib.sha256(paper_identity(url).encode()).hexdigest()
-                if not result["title"].strip() or db.scalar(
-                    select(DiscoveryCandidate.id).where(DiscoveryCandidate.identity_key == key)
-                ):
+                if not result["title"].strip():
+                    continue
+                existing = db.scalar(select(DiscoveryCandidate).where(DiscoveryCandidate.identity_key == key))
+                if existing:
+                    if existing.search_id == s.id and existing.status == "pending":
+                        hits.append(existing)
                     continue
                 # Separate search jobs may discover the same URL; rollback only that candidate.
                 from sqlalchemy.exc import IntegrityError
 
                 try:
                     with db.begin_nested():
-                        db.add(
-                            DiscoveryCandidate(
-                                search_id=s.id,
-                                identity_key=key,
-                                url=url,
-                                title=result["title"][:1000],
-                                listed_date=str(result.get("date") or "")[:80] or None,
-                            )
+                        candidate = DiscoveryCandidate(
+                            search_id=s.id,
+                            identity_key=key,
+                            url=url,
+                            title=result["title"][:1000],
+                            listed_date=str(result.get("date") or "")[:80] or None,
                         )
+                        db.add(candidate)
                         db.flush()
+                        hits.append(candidate)
                 except IntegrityError:
                     pass
+            admit_known_announcements(db, s, db.get(Member, s.requested_by), hits)
             s.status, s.error, s.failures = "succeeded", None, 0
             db.commit()
     except Exception as exc:

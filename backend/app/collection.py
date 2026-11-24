@@ -24,6 +24,7 @@ from .models import (
     CollectionItem,
     CollectionRun,
     DocumentVersion,
+    DiscoveryCandidate,
     GenerationTask,
     ImportTask,
     Member,
@@ -53,8 +54,8 @@ class PlanConfig(StrictModel):
 
     @model_validator(mode="after")
     def valid_adapter(self):
-        if self.adapter not in {"html", "feed"}:
-            raise ValueError("采集方式仅支持 html 或 feed")
+        if self.adapter not in {"html", "feed", "discovery"}:
+            raise ValueError("采集方式仅支持 html、feed 或已核实公告")
         if self.adapter == "html":
             if not self.link_selector:
                 raise ValueError("网页栏目必须指定文章链接选择器")
@@ -336,7 +337,7 @@ def reserve_generation(db):
     )
 
 
-def advance_item(db, item, plan, member, *, manual=False):
+def advance_item(db, item, plan, member, *, manual=False, event_owner=None):
     """Advance one item transactionally; return newly queued work for post-commit dispatch."""
     imports, generations = [], []
     if item.status == "discovered":
@@ -344,6 +345,16 @@ def advance_item(db, item, plan, member, *, manual=False):
         db.add(task)
         db.flush()
         item.import_id, item.status = task.id, "importing"
+        if item.config.get("adapter") == "discovery":
+            db.execute(
+                update(DiscoveryCandidate)
+                .where(
+                    DiscoveryCandidate.status == "imported",
+                    DiscoveryCandidate.original_url == item.url,
+                    DiscoveryCandidate.import_id.is_(None),
+                )
+                .values(import_id=task.id)
+            )
         imports.append(task.id)
     elif item.status == "importing":
         task = db.get(ImportTask, item.import_id)
@@ -355,7 +366,12 @@ def advance_item(db, item, plan, member, *, manual=False):
         version = db.get(DocumentVersion, db.get(ImportTask, item.import_id).version_id)
         today = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
         # Dates from discovery are never silently substituted into the original document.
-        if not version.published_date:
+        if item.config.get("adapter") == "discovery" and (
+            urlsplit(version.final_url).scheme,
+            urlsplit(version.final_url).netloc,
+        ) != ("https", urlsplit(item.config["url"]).netloc):
+            item.status, item.reason = "needs_review", "导入原文已跳转至其他站点，需核实发布机构"
+        elif not version.published_date:
             item.status, item.reason = "needs_review", "原文发布日期未知，未自动生成；可从原文导入页人工处理"
         elif version.published_date > today or (
             item.listed_date and item.listed_date != version.published_date
@@ -378,6 +394,9 @@ def advance_item(db, item, plan, member, *, manual=False):
             if existing:
                 item.generation_id, item.status = existing.id, "generating"
                 item.reason = "复用已有生成任务，未重复调用模型"
+            elif event_owner is not None and event_owner != item.id and not manual:
+                item.status, item.duplicate_of = "duplicate", event_owner or None
+                item.reason = "同一原文事件已有生成任务，修订版可在原文导入页核对"
             elif claim and claim.item_id != item.id:
                 item.status, item.duplicate_of, item.reason = "duplicate", claim.item_id, "正文与已有候选一致"
             else:

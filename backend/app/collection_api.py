@@ -100,6 +100,8 @@ def check_plan(plan_id: str, member: Member = Depends(require_admin), db: Sessio
         raise HTTPException(409, "采集尚未启用或该来源已暂停")
     if not collection.valid_owner(db, plan):
         raise HTTPException(409, "此配置的管理员已停用；重新启用来源以接管")
+    if plan.config.get("adapter") == "discovery":
+        raise HTTPException(409, "此来源在新来源搜索命中官网原文后核对，无需单独扫描")
     run = collection.make_run(db, plan)
     audit(db, member, "collection.check", run.id)
     db.commit()

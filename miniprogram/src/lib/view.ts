@@ -41,6 +41,7 @@ export function period(start: string, end: string) {
 export function card(a: Article): Article {
   return {
     ...a,
+    readStateKnown: hasSession() && a.read_at !== undefined,
     categoryName:
       categories.find((x) => x.id === a.content.category)?.name ||
       a.content.category,

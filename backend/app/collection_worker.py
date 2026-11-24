@@ -8,11 +8,12 @@ from datetime import timedelta
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import collection, worker
+from . import collection, collection_selection as selection, worker
 from .config import settings
 from .extraction import download, ImportFailure
 from .models import (
     CollectionItem,
+    CollectionBudget,
     CollectionPlan,
     CollectionRun,
     DocumentVersion,
@@ -144,12 +145,37 @@ def pending_items():
     )
 
 
+def prioritized_items(db, at, history, candidates):
+    day = at.astimezone(selection.BEIJING).date()
+    budget = db.get(CollectionBudget, day)
+    remaining = collection.daily_limit(db) - (budget.reserved if budget else 0)
+    picked = set()
+    queue = list(candidates.values())
+    initial_total = sum(history.by_category.values())
+    while queue and sum(history.by_category.values()) - initial_total < remaining:
+        pick = next(selection.ranked_candidates(queue, at, history, limit=1), None)
+        if not pick:
+            break
+        query = select(CollectionItem).where(CollectionItem.id == pick.id).with_for_update(skip_locked=True)
+        item = db.scalar(query)
+        if item:
+            picked.add(pick.id)
+            yield item
+        # Only a successful reservation updates category counts and excludes other links to that event.
+        queue = [c for c in queue if c.id != pick.id]
+    for item in db.scalars(pending_items()):
+        if item.id not in picked:
+            yield item
+
+
 def reconcile():
     imports, generations = set(), set()
     with worker.SessionLocal() as db:
-        items = db.scalars(pending_items()).all()
+        at = now()
+        history = selection.selection_history(db, at)
+        candidates = {c.id: c for c in selection.available(db, at)}
         counts = {}
-        for item in items:
+        for item in prioritized_items(db, at, history, candidates):
             plan = db.get(CollectionPlan, item.plan_id)
             member = collection.valid_owner(db, plan)
             if not plan.enabled or not member:
@@ -165,7 +191,28 @@ def reconcile():
                 item.reason = None
             try:
                 with db.begin_nested():
-                    new_imports, new_generations = collection.advance_item(db, item, plan, member)
+                    candidate = candidates.get(item.id)
+                    owner = (
+                        next(
+                            (
+                                history.event_owners[k]
+                                for k in candidate.event_keys
+                                if k in history.event_owners
+                            ),
+                            None,
+                        )
+                        if candidate
+                        else None
+                    )
+                    new_imports, new_generations = collection.advance_item(
+                        db, item, plan, member, event_owner=owner
+                    )
+                if candidate and item.generation_id:
+                    for key in candidate.event_keys:
+                        history.event_owners.setdefault(key, item.id)
+                    if new_generations:
+                        history.by_category[candidate.category] += 1
+                        history.by_publisher[candidate.publisher] += 1
                 imports.update(new_imports)
                 generations.update(new_generations)
                 if item.import_id and item.status == "importing":
@@ -213,7 +260,11 @@ def collection_tick():
                 db.get(CollectionPlan, run.plan_id).consecutive_failures += 1
             plans = db.scalars(
                 select(CollectionPlan)
-                .where(CollectionPlan.enabled.is_(True), CollectionPlan.next_check_at <= now())
+                .where(
+                    CollectionPlan.enabled.is_(True),
+                    CollectionPlan.next_check_at <= now(),
+                    CollectionPlan.config["adapter"].as_string() != "discovery",
+                )
                 .with_for_update(skip_locked=True)
             ).all()
             for plan in plans:

@@ -99,6 +99,45 @@ def configuration_message():
     )
 
 
+def notification_readiness(db):
+    available = templates()
+    enabled = settings.wechat_sending_enabled
+    is_configured = configured()
+    kinds = {}
+    for kind in ("daily", "weekly", "major"):
+        recipients = (
+            select(Member.id)
+            .join(ReaderPreferences)
+            .where(Member.active.is_(True), getattr(ReaderPreferences, kind).is_(True))
+        )
+        bound = recipients.join(WechatBinding)
+        template = available.get(kind)
+        eligible = 0
+        if template:
+            ready = (
+                bound.join(NotificationGrant, NotificationGrant.member_id == Member.id)
+                .where(
+                    NotificationGrant.kind == kind,
+                    NotificationGrant.status == "accepted",
+                    NotificationGrant.template_id == template["id"],
+                )
+                .distinct()
+            )
+            eligible = db.scalar(select(func.count()).select_from(ready.subquery()))
+        kinds[kind] = {
+            "template": bool(template),
+            "subscribers": db.scalar(select(func.count()).select_from(recipients.subquery())),
+            "bound": db.scalar(select(func.count()).select_from(bound.subquery())),
+            "authorized": eligible,
+            "ready": eligible if enabled and is_configured else 0,
+        }
+    return {
+        "sending_enabled": enabled,
+        "configuration": configuration_message(),
+        "kinds": kinds,
+    }
+
+
 def wx_call(path, *, payload=None, params=None, sending=False):
     try:
         with httpx.Client(timeout=15, trust_env=False) as client:
@@ -363,6 +402,7 @@ def queue(data: Enqueue, member: Member = Depends(require_admin), db: Session = 
 @router.get("/api/admin/notifications")
 def overview(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
     return {
+        "readiness": notification_readiness(db)["kinds"],
         "configured": configured(),
         "sending_enabled": settings.wechat_sending_enabled,
         "message": configuration_message(),

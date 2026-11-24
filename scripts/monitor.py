@@ -173,11 +173,15 @@ def main():
 
             observed = observation(db)
             notice = observed["notifications"]
+            readiness = observed["notification_readiness"]
+            daily = readiness["kinds"]["daily"]
             add(
                 "notification_delivery",
                 "微信通知",
-                "warning" if notice.get("unknown") or notice.get("failed") else "ok",
-                f"近七日已发送 {notice.get('sent', 0)} 条，等待配置或授权 {notice.get('blocked', 0)} 条，送达未知 {notice.get('unknown', 0)} 条，确定失败 {notice.get('failed', 0)} 条",
+                "warning" if not daily["ready"] or any(notice.get(k) for k in ("unknown", "failed", "blocked")) else "ok",
+                f"{readiness['configuration']}。日报偏好 {daily['subscribers']} 人，已绑定 {daily['bound']} 人，"
+                f"可发送 {daily['ready']} 人。近七日微信已受理 {notice.get('sent', 0)} 条，"
+                f"待配置或授权 {notice.get('blocked', 0)} 条，结果未知 {notice.get('unknown', 0)} 条，失败 {notice.get('failed', 0)} 条",
             )
             add(
                 "source_discovery",

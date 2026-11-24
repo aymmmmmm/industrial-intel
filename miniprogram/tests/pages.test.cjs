@@ -75,6 +75,14 @@ beforeEach(() => {
 afterEach(() => {
   for (const c of mounted.splice(0)) c.detach();
 });
+test("anonymous reader sees the publication count without a personal unread total", async () => {
+  handler = o => ok(o, o.url.endsWith("/overview")
+    ? {total: 3, unread: 3} : {items: [], total: 0});
+  const page = mount("today");
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /3 篇已发布/);
+  assert.doesNotMatch(page.dom.textContent, /篇未读/);
+});
 test("personal pages require login without requesting private data", async () => {
   for (const name of [
     "me",
@@ -272,6 +280,27 @@ test("guests read a published report and its frozen article without recording pr
   assert.equal(a.data.stateError, "");
   assert.equal(a.data.value.content.title, "引用版本");
   assert.equal(a.data.value.version, 1);
+});
+test("report text is available while personal statistics are delayed or fail", async () => {
+  loggedIn();
+  let pendingOverview;
+  handler = (o) => {
+    if (o.url.endsWith("/overview")) {
+      pendingOverview = o;
+      return;
+    }
+    ok(o, {id: "early", kind: "daily", window_start: "2026-11-23", window_end: "2026-11-24",
+      content: {title: "晨报正文", lead: "已发布文章", themes: []}, sources: []});
+  };
+  const page = mount("report", { id: "early" });
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /晨报正文/);
+  assert.ok(pendingOverview);
+  pendingOverview.success({statusCode: 503, data: {}, header: {}});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.error, "");
+  assert.equal(page.data.hasContent, true);
+  assert.match(page.dom.textContent, /晨报正文/);
 });
 test("time labels always use Beijing and date-only source values stay unchanged", () => {
   assert.equal(view.dateLabel("2026-11-03T18:00:00Z"), "2026-11-04");

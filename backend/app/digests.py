@@ -7,7 +7,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 from sqlalchemy import select
 
 from . import generation
@@ -22,6 +22,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 Kind = Literal["daily", "weekly"]
 PROMPT_VERSION = "industrial-digest-v2"
 DAILY_PROMPT_VERSION = "industrial-digest-v3"
+DAILY_CARDS_VERSION = "reviewed-article-cards-v1"
 DAILY_WARNINGS_INSTRUCTIONS = (
     "\n日报的 warnings 只记录正文中仍未解决的具体问题。"
     "厂商自述、实验条件、证据范围和原始日期已在正文说明时，无需重复列入 warnings。"
@@ -99,7 +100,7 @@ class OmittedArticle(StrictModel):
 
 
 class DigestTheme(StrictModel):
-    title: str = Field(min_length=1, max_length=250)
+    title: str = Field(min_length=1, max_length=300)
     article_ids: list[str] = Field(min_length=1, max_length=60)
     reading: Section
     insight: Section
@@ -211,17 +212,21 @@ def select_snapshot(db, kind, start, end, *, enforce_limits=True):
         if reason:
             excluded.append({"id": article.id, "title": version.content["title"], "reason": reason})
             continue
-        a = article_data(db, article, version)
+        try:
+            sources = article_data(db, article, version)["sources"]
+        except (StopIteration, AttributeError):
+            # 原文版本或段落已失效时仍冻结文章，在任务中保留缺失证据的原因。
+            sources = []
         articles.append(
             {
-                "id": a["id"],
-                "event_id": a["event_id"],
+                "id": article.id,
+                "event_id": article.event_id,
                 "version_id": version.id,
                 "version": version.number,
                 "first_published_at": utc(article.first_published_at).isoformat(),
                 "approved_at": utc(entry.created_at).isoformat(),
-                "content": a["content"],
-                "sources": a["sources"],
+                "content": version.content,
+                "sources": sources,
             }
         )
     snapshot = {
@@ -337,6 +342,100 @@ def reader_daily_title(issue, stored):
     return f"{end:%Y-%m-%d} {stored}"
 
 
+def published_daily_events(db, issue, *, as_of=None):
+    overlapping = select(DigestIssue).where(
+        DigestIssue.kind == "daily",
+        DigestIssue.id != issue.id,
+        DigestIssue.window_end > issue.window_start,
+        DigestIssue.window_start < issue.window_end,
+    )
+    events = set()
+    for other in db.scalars(overlapping):
+        version_number = other.published_version if other.status == "published" else None
+        if as_of is not None:
+            change = db.scalar(
+                select(AuditEntry)
+                .where(
+                    AuditEntry.target_id == other.id,
+                    AuditEntry.action.in_(["digest.publish", "digest.withdraw"]),
+                    AuditEntry.created_at <= as_of,
+                )
+                .order_by(AuditEntry.created_at.desc(), AuditEntry.id.desc())
+                .limit(1)
+            )
+            version_number = (
+                change.details.get("version") if change and change.action == "digest.publish" else None
+            )
+        if version_number is None:
+            continue
+        content, frozen = db.execute(
+            select(DigestVersion.content, DigestTask.source_snapshot)
+            .join(DigestTask, DigestTask.id == DigestVersion.task_id)
+            .where(DigestVersion.issue_id == other.id, DigestVersion.number == version_number)
+        ).one()
+        covered = {key for theme in content["themes"] for key in theme["article_ids"]}
+        events.update(a["event_id"] for a in frozen["articles"] if a["id"] in covered)
+    return events
+
+
+def daily_card_content(issue, snapshot):
+    themes = []
+    for article in snapshot["articles"]:
+        body = article["content"]
+        sources = article["sources"]
+        if not sources or not all(s["url"].startswith(("https://", "http://")) for s in sources):
+            raise GenerationFailure("missing_source", "来源文章缺少可访问的原文地址")
+        if not all(body.get(key) for key in ("publisher", "source_date", "basis")):
+            raise GenerationFailure("missing_metadata", "来源文章缺少原始日期、发布机构或证据说明")
+        theme = {"title": body["title"], "article_ids": [article["id"]]}
+        source_documents = {}
+        for source in sources:
+            source_documents.setdefault(source["document_version_id"], source["id"])
+        for section, note in (
+            ("reading", f"{body['source_date']} · {body['publisher']}"),
+            ("insight", body["basis"]),
+        ):
+            theme[section] = {
+                "lead": body["summary"][section],
+                "blocks": [
+                    {"type": "paragraph", "text": note, "evidence_ids": list(source_documents.values())}
+                ],
+            }
+        themes.append(theme)
+    return validate_content(
+        {
+            "title": automatic_daily_title(issue),
+            "lead": f"本期收录 {len(themes)} 篇。",
+            "themes": themes,
+            "omitted_articles": [],
+        },
+        snapshot,
+    )
+
+
+def assemble_daily_cards(db, issue, task, member):
+    task.attempts += 1
+    task.started_at = now()
+    try:
+        body = daily_card_content(issue, task.source_snapshot)
+    except (GenerationFailure, ValidationError, KeyError, TypeError, ValueError) as exc:
+        task.status = "failed"
+        task.error_code = exc.code if isinstance(exc, GenerationFailure) else "invalid_daily_card"
+        task.error = str(exc) if isinstance(exc, GenerationFailure) else "来源文章的短版正文或字段不完整"
+    else:
+        version = save_version(db, issue, task, body, member, generated=True)
+        task.validation = {"generation_warnings": [], "method": DAILY_CARDS_VERSION}
+        task.status = "succeeded"
+        audit(
+            db,
+            member,
+            "digest.generated",
+            issue.id,
+            {"version": version.number, "task_id": task.id, "method": DAILY_CARDS_VERSION},
+        )
+    task.finished_at = now()
+
+
 def new_task(db, issue, member, automatic=False):
     active = db.scalar(
         select(DigestTask).where(
@@ -349,32 +448,51 @@ def new_task(db, issue, member, automatic=False):
         db, issue.kind, issue.window_start, issue.window_end, enforce_limits=not automatic
     )
     source["edition"] = issue.edition or "scheduled"
-    if source["articles"] and not settings.generation_enabled:
+    cards = automatic and issue.kind == "daily"
+    if cards:
+        seen = published_daily_events(db, issue)
+        selected = []
+        for article in source["articles"]:
+            if article["event_id"] in seen:
+                source["excluded"].append(
+                    {
+                        "id": article["id"],
+                        "title": article["content"]["title"],
+                        "reason": "同一事件已收录在重叠日报时段",
+                    }
+                )
+            else:
+                seen.add(article["event_id"])
+                selected.append(article)
+        source["articles"] = selected
+    if not cards and source["articles"] and not settings.generation_enabled:
         raise HTTPException(503, "模型生成尚未启用")
-    instructions = PROMPT
-    if issue.kind == "daily":
-        instructions += DAILY_WARNINGS_INSTRUCTIONS
-        if automatic:
-            instructions += (
-                f"本期标题固定为「{automatic_daily_title(issue)}」。正文保留来源原始日期与统计区间。\n"
-            )
-    prompt = instructions + "\n<source_json>\n" + generation.serialize(source) + "\n</source_json>\n"
+    instructions = PROMPT + (DAILY_WARNINGS_INSTRUCTIONS if issue.kind == "daily" else "")
+    prompt = (
+        ""
+        if cards
+        else instructions + "\n<source_json>\n" + generation.serialize(source) + "\n</source_json>\n"
+    )
     task = DigestTask(
         issue_id=issue.id,
         requested_by=member.id,
         automatic=automatic,
         status="queued" if source["articles"] else "empty",
-        provider=settings.generation_provider,
-        model=settings.generation_model,
-        reasoning_effort=settings.generation_effort,
-        prompt_version=DAILY_PROMPT_VERSION if issue.kind == "daily" else PROMPT_VERSION,
+        provider="local" if cards else settings.generation_provider,
+        model=DAILY_CARDS_VERSION if cards else settings.generation_model,
+        reasoning_effort="none" if cards else settings.generation_effort,
+        prompt_version=DAILY_CARDS_VERSION
+        if cards
+        else DAILY_PROMPT_VERSION
+        if issue.kind == "daily"
+        else PROMPT_VERSION,
         source_hash=generation.prompt_hash(generation.serialize(source)),
         source_snapshot=source,
         prompt_hash=generation.prompt_hash(prompt),
         prompt=prompt,
-        output_schema=generation.strict_schema(DigestOutput),
+        output_schema={} if cards else generation.strict_schema(DigestOutput),
     )
-    if oversized(source):
+    if not cards and oversized(source):
         task.status, task.error_code = "failed", "source_too_long"
         task.error = "本期材料超过汇总输入上限，完整来源已保留；未调用模型，后续期次继续运行"
         task.finished_at = now()
@@ -390,6 +508,8 @@ def new_task(db, issue, member, automatic=False):
         issue.id,
         {"task_id": task.id, "articles": len(source["articles"])},
     )
+    if cards and source["articles"]:
+        assemble_daily_cards(db, issue, task, member)
     return task
 
 

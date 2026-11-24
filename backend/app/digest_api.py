@@ -166,14 +166,18 @@ def retry(
     task = digests.latest_task(db, issue)
     if not task or task.status not in {"queued", "failed"} or task.attempts >= 3:
         raise HTTPException(409, "任务不能重试，或已达到三次启动上限")
-    if not settings.generation_enabled:
+    cards = task.prompt_version == digests.DAILY_CARDS_VERSION
+    if not cards and not settings.generation_enabled:
         raise HTTPException(503, "模型生成已停用")
     task.status, task.error, task.error_code = "queued", None, None
     task.requested_by, task.started_at, task.finished_at = member.id, None, None
     issue.updated_at = now()
     audit(db, member, "digest.retry", issue.id, {"task_id": task.id})
+    if cards:
+        digests.assemble_daily_cards(db, issue, task, member)
     db.commit()
-    digest_worker.dispatch(task.id)
+    if not cards:
+        digest_worker.dispatch(task.id)
     return digests.issue_data(db, issue)
 
 

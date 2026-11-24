@@ -83,7 +83,8 @@ Wants={services} industrial-intel-infra.service
 [Install]
 WantedBy=default.target
 """
-    for name in ("industrial-intel-backup.service", "industrial-intel-backup.timer", "industrial-intel-monitor.service", "industrial-intel-monitor.timer"):
+    for name in ("industrial-intel-backup.service", "industrial-intel-backup.timer", "industrial-intel-monitor.service", "industrial-intel-monitor.timer",
+                 "industrial-intel-reader-observation.service", "industrial-intel-reader-observation.timer"):
         template = UNITS / name
         if template.exists():
             files[name] = template.read_text().replace("/home/ym/dev/industrial-intel", str(ROOT))
@@ -125,6 +126,8 @@ print('Workers have no active or reserved tasks.')
         run("systemctl", "--user", "enable", "--now", "industrial-intel-backup.timer")
     if "industrial-intel-monitor.timer" in files:
         run("systemctl", "--user", "enable", "--now", "industrial-intel-monitor.timer")
+    if "industrial-intel-reader-observation.timer" in files:
+        run("systemctl", "--user", "enable", "--now", "industrial-intel-reader-observation.timer")
     print("Application services are managed by systemd.")
 
 

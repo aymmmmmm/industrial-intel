@@ -15,6 +15,7 @@ type Observation = {
     status: string;
     error: string | null;
     published: boolean;
+    published_automatically: boolean;
   }[];
 };
 const time = (v: string | null) =>
@@ -104,7 +105,13 @@ export function ObservationPanel() {
                       }[p.status] ||
                       p.status}
                   </td>
-                  <td>{p.published ? "已发布" : "未发布"}</td>
+                  <td>
+                    {p.published_automatically
+                      ? "已自动发布"
+                      : p.published
+                        ? "已发布"
+                        : "未发布"}
+                  </td>
                 </tr>
               ))}
             </tbody>

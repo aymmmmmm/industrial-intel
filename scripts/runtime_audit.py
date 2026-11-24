@@ -57,6 +57,9 @@ def assess(snapshot, history, checked_at=None):
         "automatic_weekly_content_generated": any(
             p["status"] == "succeeded" for p in weekly
         ),
+        "automatic_daily_published": any(p.get("published_automatically") for p in daily),
+        "automatic_weekly_published": any(p.get("published_automatically") for p in weekly),
+        "notification_readiness": observed.get("notification_readiness"),
         "daily_periods": daily,
         "weekly_periods": weekly,
         "next_daily_beijing": at(observed["next_daily"]).astimezone(TZ).isoformat()

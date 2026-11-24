@@ -32,6 +32,8 @@ export function DiscoveryPanel() {
     [status, setStatus] = useState("pending"),
     [offset, setOffset] = useState(0),
     [notes, setNotes] = useState<Record<string, string>>({}),
+    [publishers, setPublishers] = useState<Record<string, string>>({}),
+    [listings, setListings] = useState<Record<string, string>>({}),
     [links, setLinks] = useState<Record<string, string>>({});
   async function load() {
     setData(
@@ -256,6 +258,60 @@ export function DiscoveryPanel() {
                   >
                     确认原始链接并导入
                   </button>
+                  {!["phm", "timeseries"].includes(
+                    data.searches.find((s) => s.id === c.search_id)?.category ||
+                      "",
+                  ) && (
+                    <details>
+                      <summary>纳入厂商公告自动选题</summary>
+                      <label>
+                        已核实的发布机构
+                        <input
+                          value={publishers[c.id] || ""}
+                          maxLength={150}
+                          onChange={(e) =>
+                            setPublishers({
+                              ...publishers,
+                              [c.id]: e.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                      <label>
+                        列有这篇原文的官网公告栏目
+                        <input
+                          type="url"
+                          value={listings[c.id] || ""}
+                          onChange={(e) =>
+                            setListings({ ...listings, [c.id]: e.target.value })
+                          }
+                        />
+                      </label>
+                      <p>
+                        核实后，同一主题后续搜索命中该官网栏目的原文也将参加自动选题。
+                      </p>
+                      <button
+                        disabled={
+                          busy ||
+                          !publishers[c.id]?.trim() ||
+                          !listings[c.id]?.trim()
+                        }
+                        onClick={() =>
+                          void act(() =>
+                            post(`/admin/discovery/candidates/${c.id}/review`, {
+                              action: "admit_official",
+                              original_url: links[c.id] ?? c.url,
+                              publisher: publishers[c.id],
+                              official_listing: listings[c.id],
+                              note: notes[c.id] || "",
+                            }),
+                          )
+                        }
+                      >
+                        核对官网链接并纳入选题
+                      </button>
+                    </details>
+                  )}
                   <button
                     disabled={busy || !(notes[c.id] || "").trim()}
                     onClick={() =>
@@ -284,11 +340,7 @@ export function DiscoveryPanel() {
                   </button>
                 </>
               ) : (
-                <p>
-                  {c.status === "imported"
-                    ? "已提交导入，请到原文导入页检查并生成"
-                    : "已忽略"}
-                </p>
+                <p>{c.status === "imported" ? "已登记原文" : "已忽略"}</p>
               )}
             </div>
           </div>

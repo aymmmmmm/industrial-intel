@@ -371,7 +371,7 @@ def digest_tick():
                     due = getattr(schedule, "next_" + kind)
                     if due > now():
                         continue
-                    used = db.scalar(
+                    count = (
                         select(func.count())
                         .select_from(DigestTask)
                         .where(
@@ -380,9 +380,11 @@ def digest_tick():
                             DigestTask.created_at >= day_start,
                         )
                     )
-                    if used >= settings.digest_daily_automatic_limit:
+                    if kind == "weekly":
+                        count = count.where(DigestTask.prompt_version != digests.DAILY_CARDS_VERSION)
+                    if db.scalar(count) >= settings.digest_daily_automatic_limit:
                         schedule.last_error = "今日自动汇总任务达到上限，未处理期次保留至次日"
-                        break
+                        continue
                     try:
                         with db.begin_nested():
                             start, end = digests.period(kind, due.astimezone(digests.TZ).date(), cfg)

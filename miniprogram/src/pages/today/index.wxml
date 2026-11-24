@@ -1,7 +1,7 @@
 <view class="head"
   ><view class="h1">{{today}}</view
   ><view wx:if="{{overview}}" class="sub"
-    >{{overview.total}} 篇已发布 · {{overview.unread}} 篇未读</view
+    >{{overview.total}} 篇已发布<text wx:if="{{signedIn}}"> · {{overview.unread}} 篇未读</text></view
   ></view
 >
 <view class="tabs">

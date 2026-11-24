@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 from sqlalchemy import select
 
@@ -11,6 +12,7 @@ from .codex_provider import GenerationFailure
 from .config import settings
 from .models import (
     Article,
+    ArticleVersion,
     AuditEntry,
     DigestIssue,
     DigestTask,
@@ -113,15 +115,25 @@ def article_review(db, article, version, human_review):
     )
 
 
-DAILY_REVIEW_RULES = """
-日报的 generation_warnings 是生成阶段留下的核对线索。逐条对照正文和来源，并独立核对其余内容。
+DIGEST_REVIEW_RULES = """
+汇总的 generation_warnings 是生成阶段留下的核对线索。逐条对照正文和来源，并独立核对其余内容。
 正文已准确交代厂商自述、验证范围、样本限制或原始日期时，无须将这些限制列为问题。
 只将正文仍存在的具体错误、缺失限制、证据不足或会造成误读的表述列入 issues。
 如果正文已恰当处理所有线索且未发现其他具体问题，issues 返回空列表。
 """
 
 
-def digest_snapshot(db, issue, version):
+def verify_primary_date(article):
+    sources = article["sources"]
+    if len({ref["document_version_id"] for ref in sources}) == 1:
+        dates = {ref.get("source_date") for ref in sources if ref.get("source_date")}
+        if dates and dates != {article["content"]["source_date"]}:
+            raise GenerationFailure(
+                "date_mismatch", f"文章日期与引用原文的发布日期不符：{article['content']['title']}"
+            )
+
+
+def digest_snapshot(db, issue, version, *, legacy_weekly=False):
     task = db.get(DigestTask, version.task_id)
     checks = digests.source_checks(db, task.source_snapshot)
     if checks["errors"] or checks["warnings"]:
@@ -131,6 +143,8 @@ def digest_snapshot(db, issue, version):
         raise GenerationFailure("empty_digest", "没有可发布主题，保留空期次")
     documents, evidence = {}, []
     for article in task.source_snapshot["articles"]:
+        if issue.kind == "weekly":
+            verify_primary_date(article)
         article_citations = citations(db, article["content"])
         # The frozen source references must still match the evidence used in the published version.
         frozen = {s["id"]: s for s in article["sources"]}
@@ -170,18 +184,37 @@ def digest_snapshot(db, issue, version):
             )
     if not documents:
         raise GenerationFailure("missing_source", "汇总缺少可核对的原文引用")
+    digest_sources = task.source_snapshot
+    if issue.kind == "weekly" and not legacy_weekly:
+        # 原文日期元数据缺失时，保留完整正文供审核核对发布日期。
+        for doc_id, item in documents.items():
+            doc = db.get(DocumentVersion, doc_id)
+            item["source_date"] = doc.published_date.isoformat() if doc.published_date else None
+            if doc.published_date is None:
+                item.update(coverage="all_blocks", blocks=doc.blocks)
+        # 正文块和图解已按证据编号引用。每条证据只保存一次，保留来源日期及定位信息。
+        articles = []
+        for article in digest_sources["articles"]:
+            refs = article["sources"]
+            articles.append(
+                {
+                    **{k: v for k, v in article.items() if k != "sources"},
+                    "evidence_ids": [ref["id"] for ref in refs],
+                }
+            )
+        digest_sources = {**digest_sources, "articles": articles}
+        evidence = list({ref["id"]: ref for ref in evidence}.values())
     value = {
         "digest_id": issue.id,
         "version": version.number,
         "article": version.content,
-        "digest_sources": task.source_snapshot,
+        "digest_sources": digest_sources,
         "documents": list(documents.values()),
         "citations": evidence,
     }
-    if issue.kind == "daily":
-        warnings = (task.validation or {}).get("generation_warnings")
-        if warnings:
-            value["generation_warnings"] = warnings
+    warnings = (task.validation or {}).get("generation_warnings")
+    if warnings:
+        value["generation_warnings"] = warnings
     if len(generation.serialize(value)) > settings.digest_max_source_chars:
         raise GenerationFailure("source_too_long", "汇总检查输入超过上限，留待人工核对；未截断资料")
     return value
@@ -196,7 +229,8 @@ def digest_scope(db, issue, version):
     if issue.status != "draft":
         return "已发布" if issue.status == "published" else "空期次或已撤回"
     if not version:
-        return "尚未完成生成"
+        latest = digests.latest_task(db, issue)
+        return (latest.error if latest and latest.status == "failed" else None) or "尚未完成生成"
     if utc(issue.window_end) < utc(policy.automatic_start_at):
         return "历史期次不自动补发"
     task = db.get(DigestTask, version.task_id)
@@ -222,8 +256,6 @@ def digest_scope(db, issue, version):
     warnings = (task.validation or {}).get("generation_warnings")
     if not isinstance(warnings, list) or any(not isinstance(warning, str) for warning in warnings):
         return "缺少有效的生成检查记录，留待审核"
-    if issue.kind == "weekly" and warnings:
-        return "生成存在待核对事项：" + "；".join(warnings)
     return ""
 
 
@@ -255,6 +287,52 @@ def audited_daily_repair(db, issue, version, task):
     )
 
 
+def verify_daily_cards(db, issue, version, task):
+    frozen = task.source_snapshot
+    if not (
+        issue.kind == "daily"
+        and task.automatic
+        and task.provider == "local"
+        and task.model == digests.DAILY_CARDS_VERSION
+        and task.validation == {"method": digests.DAILY_CARDS_VERSION, "generation_warnings": []}
+        and version.number == 1
+        and frozen["kind"] == issue.kind
+        and frozen["edition"] == issue.edition
+        and utc(issue.window_start).isoformat() == frozen["window_start"]
+        and utc(issue.window_end).isoformat() == frozen["window_end"]
+        and generation.prompt_hash(generation.serialize(frozen)) == task.source_hash
+    ):
+        return "汇总期次、版本或冻结来源不一致，留待审核"
+    member = db.get(Member, task.requested_by)
+    if not member or not member.active or member.role != "admin":
+        return "汇总日程管理员已停用"
+    checks = digests.source_checks(db, frozen)
+    if checks["errors"] or checks["warnings"]:
+        return "；".join(checks["errors"] + checks["warnings"])
+    seen = digests.published_daily_events(db, issue)
+    for article in frozen["articles"]:
+        current = db.get(Article, article["id"])
+        original = db.get(ArticleVersion, article["version_id"])
+        if (
+            not original
+            or (original.article_id, original.number, original.content)
+            != (article["id"], article["version"], article["content"])
+            or current.event_id != article["event_id"]
+        ):
+            return "文章内容与冻结的已发布版本不一致"
+        if article["event_id"] in seen:
+            return "同一事件已在重叠日报时段发布"
+        seen.add(article["event_id"])
+        verify_primary_date(article)
+        citations(db, original.content)
+        refs = content.article_data(db, current, original)["sources"]
+        if jsonable_encoder(refs) != article["sources"]:
+            return "文章引用、原文地址或证据已变化"
+    if not frozen["articles"] or version.content != digests.daily_card_content(issue, frozen):
+        return "日报正文与已发布文章的短版解读、洞察不一致"
+    return ""
+
+
 def digest_state(db, issue, version):
     scope = digest_scope(db, issue, version)
     check = (
@@ -269,7 +347,18 @@ def digest_state(db, issue, version):
     reason = scope
     if not reason:
         try:
-            reason = result_reason(db, check, digest_snapshot(db, issue, version))
+            task = db.get(DigestTask, version.task_id)
+            if task.prompt_version == digests.DAILY_CARDS_VERSION:
+                reason = verify_daily_cards(db, issue, version, task)
+            else:
+                previous_articles = (
+                    check.source_snapshot.get("digest_sources", {}).get("articles", []) if check else []
+                )
+                legacy_weekly = bool(
+                    issue.kind == "weekly" and previous_articles and "sources" in previous_articles[0]
+                )
+                source = digest_snapshot(db, issue, version, legacy_weekly=legacy_weekly)
+                reason = result_reason(db, check, source)
         except (GenerationFailure, ValidationError, KeyError, TypeError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, GenerationFailure) else "来源或检查记录不完整，留待审核"
     from .auxiliary_review import task_data
@@ -288,10 +377,16 @@ def enqueue_digests(db):
     from .auxiliary_review import PROMPT, ReviewOutput
 
     for issue in db.scalars(
-        select(DigestIssue).where(DigestIssue.status == "draft").order_by(DigestIssue.id).with_for_update()
+        select(DigestIssue)
+        .where(DigestIssue.status == "draft")
+        .order_by(DigestIssue.window_end, DigestIssue.id)
+        .with_for_update()
     ):
         version = digests.latest_version(db, issue)
         if digest_scope(db, issue, version):
+            continue
+        task = db.get(DigestTask, version.task_id)
+        if task.prompt_version == digests.DAILY_CARDS_VERSION:
             continue
         check = db.scalar(
             select(EditorialReviewTask).where(
@@ -300,7 +395,6 @@ def enqueue_digests(db):
         )
         if check:
             continue
-        task = db.get(DigestTask, version.task_id)
         check = EditorialReviewTask(
             digest_id=issue.id,
             version=version.number,
@@ -310,7 +404,7 @@ def enqueue_digests(db):
             reasoning_effort=settings.generation_effort,
             prompt=PROMPT
             + "\n这是日报或周报的发布前检查，只输出审核 JSON，不生成新正文。核对汇总窗口、引用的文章版本、主题覆盖、日期与比较口径。"
-            + (DAILY_REVIEW_RULES if issue.kind == "daily" else ""),
+            + DIGEST_REVIEW_RULES,
             output_schema=ReviewOutput.model_json_schema(),
             source_snapshot={},
         )
@@ -340,7 +434,10 @@ def publish_digests(db, at):
         return []
     published = []
     for issue in db.scalars(
-        select(DigestIssue).where(DigestIssue.status == "draft").order_by(DigestIssue.id).with_for_update()
+        select(DigestIssue)
+        .where(DigestIssue.status == "draft")
+        .order_by(DigestIssue.window_end, DigestIssue.id)
+        .with_for_update()
     ):
         version = digests.latest_version(db, issue)
         if digest_scope(db, issue, version):
@@ -359,8 +456,17 @@ def publish_digests(db, at):
         state = digest_state(db, issue, version)
         if not state["ready"]:
             continue
-        check = db.get(EditorialReviewTask, state["check"]["id"])
-        member = db.get(Member, check.requested_by)
+        if task.prompt_version == digests.DAILY_CARDS_VERSION:
+            member = db.get(Member, task.requested_by)
+            verification = {
+                "method": digests.DAILY_CARDS_VERSION,
+                "assembly_task_id": task.id,
+                "source_hash": task.source_hash,
+            }
+        else:
+            check = db.get(EditorialReviewTask, state["check"]["id"])
+            member = db.get(Member, check.requested_by)
+            verification = {"review_task_id": check.id}
         issue.status, issue.published_version, issue.updated_at = "published", version.number, at
         issue.first_published_at = issue.first_published_at or at
         content.audit(
@@ -372,7 +478,7 @@ def publish_digests(db, at):
                 "version": version.number,
                 "evidence_reviewed": False,
                 "review_mode": "automatic",
-                "review_task_id": check.id,
+                **verification,
                 "source_warnings": [],
             },
         )

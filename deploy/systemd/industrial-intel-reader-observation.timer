@@ -1,0 +1,12 @@
+[Unit]
+Description=Ten weekdays of reading observations, Beijing time
+
+[Timer]
+OnCalendar=Mon..Fri 2026-11-25..30 08:45 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-12-01..08 08:45 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-11-25..30 20:05 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-12-01..08 20:05 Asia/Shanghai
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

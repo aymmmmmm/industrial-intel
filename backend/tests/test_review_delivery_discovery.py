@@ -119,6 +119,20 @@ def delivery(published, monkeypatch, tmp_path):
     return c, sessions, ids, a, item_id
 
 
+def test_observation_requires_a_matching_template_binding_consent_and_active_sender(delivery, monkeypatch):
+    client, sessions, ids, _, _ = delivery
+    url = "/api/admin/operations/observation"
+    kinds = client.get(url).json()["notification_readiness"]["kinds"]
+    assert kinds["daily"] == {"subscribers": 1, "bound": 1, "template": False, "authorized": 0, "ready": 0}
+    assert kinds["major"]["authorized"] == kinds["major"]["ready"] == 1
+    monkeypatch.setattr(settings, "wechat_sending_enabled", False)
+    assert client.get(url).json()["notification_readiness"]["kinds"]["major"]["ready"] == 0
+    with sessions() as db:
+        db.delete(db.get(WechatBinding, ids["reader"]))
+        db.commit()
+    assert client.get(url).json()["notification_readiness"]["kinds"]["major"]["authorized"] == 0
+
+
 def test_notification_duplicate_delivery_consumes_only_one_grant(delivery, monkeypatch):
     c, sessions, ids, a, item_id = delivery
     calls = []

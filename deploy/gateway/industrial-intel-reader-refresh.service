@@ -1,0 +1,19 @@
+[Unit]
+Description=Refresh published anonymous industrial intelligence content
+After=network.target
+
+[Service]
+Type=oneshot
+User=intel-reader
+Group=intel-reader
+ExecStart=/usr/bin/python3 -I /opt/industrial-intel/reader_replica.py refresh
+StateDirectory=industrial-intel-reader
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=55
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=300M
+TasksMax=8
