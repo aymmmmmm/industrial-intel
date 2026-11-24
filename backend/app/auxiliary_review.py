@@ -330,6 +330,9 @@ def run_review(task_id):
             )
             run_dir = generation.prepare_run(adapter)
             if task.provider == "deepseek":
+                weekly = (
+                    task.digest_id and task.source_snapshot.get("digest_sources", {}).get("kind") == "weekly"
+                )
                 raw, usage = run_deepseek(
                     run_dir,
                     task.model,
@@ -340,6 +343,7 @@ def run_review(task_id):
                     if task.digest_id
                     or any(d.get("coverage") == "fulltext" for d in task.source_snapshot["documents"])
                     else settings.deepseek_max_tokens,
+                    **({"full_read_budget": True} if weekly else {}),
                 )
             elif task.provider == "codex":
                 raw, usage = run_codex(

@@ -87,6 +87,7 @@
 | `PUT /api/admin/digests/{id}` | 用 expected_revision 和 content 保存新版本 |
 | `POST /api/admin/digests/{id}/regenerate` | 按原时间窗重新选取来源并生成 |
 | `POST /api/admin/digests/{id}/retry` | 用原固定输入手动重试 |
+| `POST /api/admin/digests/{id}/review-retry` | 定时汇总的独立审核运行失败且未产生意见时，管理员可按当前修订号重试原任务一次 |
 | `POST /api/admin/digests/{id}/review-corrections` | 按本版审核编号、期次修订号及原句与替换句修订周报，等待重新审核 |
 | `POST /api/admin/digests/{id}/publish` | 校验修订号和 evidence_reviewed，固定发布版本 |
 | `POST /api/admin/digests/{id}/automatic-hold` | 暂停本期自动发布，携带 expected_revision |

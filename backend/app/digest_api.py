@@ -206,6 +206,56 @@ def edit(
     return digests.issue_data(db, issue)
 
 
+@router.post(BASE + "/{issue_id}/review-retry", status_code=202)
+def review_retry(
+    issue_id: str, data: RevisionInput, member: Member = Depends(require_admin), db: Session = Depends(get_db)
+):
+    from . import auxiliary_review
+
+    issue = get_issue(db, issue_id, data.expected_revision)
+    version = digests.latest_version(db, issue)
+    reason = automatic_publication.digest_scope(db, issue, version)
+    if reason or issue.first_published_at or not settings.generation_enabled:
+        raise HTTPException(409, reason or "本期已发布或模型服务已停用")
+    check = db.scalar(
+        select(EditorialReviewTask)
+        .where(EditorialReviewTask.digest_id == issue.id, EditorialReviewTask.version == version.number)
+        .with_for_update()
+    )
+    if (
+        not check
+        or check.result is not None
+        or not auxiliary_review.task_data(check, version.number)["can_retry"]
+    ):
+        raise HTTPException(409, "仅可对本版未产生审核意见的失败任务重试一次")
+    requester = db.get(Member, check.requested_by)
+    if not requester or not requester.active or requester.role != "admin":
+        raise HTTPException(409, "原审核任务的管理员权限已停用")
+    try:
+        current = automatic_publication.reviewed_digest_snapshot(db, issue, version, check)
+    except (GenerationFailure, ValidationError) as exc:
+        raise HTTPException(409, str(exc)) from None
+    if current != check.source_snapshot:
+        raise HTTPException(409, "原文或汇总已变化，不能重试原审核任务")
+    audit(
+        db,
+        member,
+        "digest.review_retry",
+        issue.id,
+        {
+            "version": version.number,
+            "review_id": check.id,
+            "attempts": check.attempts,
+            "error_code": check.error_code,
+        },
+    )
+    check.status, check.error, check.error_code = "queued", None, None
+    check.started_at, check.finished_at = None, None
+    db.commit()
+    auxiliary_review.dispatch(check.id)
+    return auxiliary_review.task_data(check, version.number)
+
+
 @router.post(BASE + "/{issue_id}/review-corrections")
 def review_corrections(
     issue_id: str,

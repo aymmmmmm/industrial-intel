@@ -66,6 +66,65 @@ def test_json_request_usage_and_private_logs(run, monkeypatch):
     assert "private reasoning" not in logs
 
 
+def test_weekly_review_waits_for_json_and_keeps_total_deadline(run, monkeypatch):
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    finish = threading.Event()
+
+    class SlowResponse(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            try:
+                self.wfile.write(b" ")
+                self.wfile.flush()
+                time.sleep(0.15)
+                self.wfile.write(b" ")
+                self.wfile.flush()
+                if self.path == "/deadline":
+                    finish.wait(timeout=2)
+                else:
+                    time.sleep(0.15)
+                self.wfile.write(json.dumps(envelope()).encode())
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowResponse)
+    monkeypatch.setattr(p, "API_URL", f"http://127.0.0.1:{server.server_port}/review")
+    monkeypatch.setattr(p, "DEFAULT_IO_TIMEOUT", 0.05)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    directory, key = run
+    try:
+        with pytest.raises(GenerationFailure) as normal:
+            p.run_deepseek(directory, "deepseek-flash", "low", 2, key, 4096)
+        assert normal.value.code == "timeout"
+
+        answer, _ = p.run_deepseek(directory, "deepseek-flash", "low", 2, key, 4096, full_read_budget=True)
+        assert answer == {"answer": 1}
+
+        # One late body chunk resets the socket timeout, then the server waits.
+        monkeypatch.setattr(p, "API_URL", f"http://127.0.0.1:{server.server_port}/deadline")
+        (directory / "response.json").unlink()
+        with pytest.raises(GenerationFailure) as weekly:
+            p.run_deepseek(directory, "deepseek-flash", "low", 0.22, key, 4096, full_read_budget=True)
+        assert weekly.value.code == "timeout" and "超过 0.22 秒" in str(weekly.value)
+        execution = json.loads((directory / "execution.json").read_text())
+        assert execution["outcome"] == "failed" and execution["http_status"] == 200
+        assert not (directory / "response.json").exists()
+    finally:
+        finish.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 @pytest.mark.parametrize(
     "status,code",
     [

@@ -249,6 +249,63 @@ def test_daily_repair_requires_matching_audit_and_fresh_check(published, monkeyp
         assert auto.digest_scope(db, obj, version)
 
 
+def test_retry_failed_digest_review_uses_same_frozen_task_once(published, monkeypatch):
+    client, sessions, _, _, _ = published
+    issue, cid = ready_digest(published, monkeypatch, kind="weekly")
+    route = f"/api/admin/digests/{issue['id']}/review-retry"
+
+    def timeout(*args):
+        raise aux.GenerationFailure("timeout", "测试模型超时")
+
+    queued = []
+    monkeypatch.setattr(aux, "run_codex", timeout)
+    monkeypatch.setattr(aux, "dispatch", lambda task_id: queued.append(task_id))
+    aux.run_review.run(cid)
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        assert (check.status, check.attempts, check.error_code) == ("failed", 1, "timeout")
+        snapshot = deepcopy(check.source_snapshot)
+        contract = (check.prompt, check.model, check.provider, check.reasoning_effort, check.requested_by)
+        payload = {"expected_revision": db.get(DigestIssue, issue["id"]).revision}
+        check.source_snapshot = dict(snapshot, article={})
+        db.commit()
+        assert client.post(route, json=payload).status_code == 409
+        check.source_snapshot = snapshot
+        check.result = {"issues": [{"claim": "保留既有审核意见"}]}
+        db.commit()
+        assert client.post(route, json=payload).status_code == 409
+        check.result = None
+        db.commit()
+    assert client.post(route, json={"expected_revision": payload["expected_revision"] + 1}).status_code == 409
+    sign_in(client, "reader")
+    assert client.post(route, json=payload).status_code == 403
+    sign_in(client)
+    response = client.post(route, json=payload)
+    assert response.status_code == 202, response.text
+    assert response.json()["id"] == cid and response.json()["status"] == "queued"
+    assert client.post(route, json=payload).status_code == 409
+    assert queued == [cid]
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        assert check.attempts == 1 and check.source_snapshot == snapshot
+        assert (
+            check.prompt,
+            check.model,
+            check.provider,
+            check.reasoning_effort,
+            check.requested_by,
+        ) == contract
+        audit = db.scalar(select(AuditEntry).where(AuditEntry.action == "digest.review_retry"))
+        assert audit.details == {"version": 1, "review_id": cid, "attempts": 1, "error_code": "timeout"}
+        assert auto.publish_digests(db, now()) == []
+    aux.run_review.run(cid)
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        assert (check.status, check.attempts, check.error_code) == ("failed", 2, "timeout")
+    assert client.post(route, json=payload).status_code == 409
+    assert queued == [cid]
+
+
 def test_weekly_correction_requires_reported_claim_and_new_independent_review(published, monkeypatch):
     client, sessions, _, _, _ = published
     issue, cid = ready_digest(published, monkeypatch, kind="weekly")
@@ -601,14 +658,18 @@ def test_postgres_digest_concurrent_publish_once(published, monkeypatch):
         assert len(entries) == 1
 
 
-def test_digest_review_uses_larger_output_budget(published, monkeypatch):
+@pytest.mark.parametrize("kind", ["daily", "weekly"])
+def test_digest_review_provider_budgets(published, monkeypatch, kind):
     from app.config import settings
     import json
 
     _, sessions, _, _, _ = published
-    _, cid = ready_digest(published, monkeypatch)
+    _, cid = ready_digest(published, monkeypatch, kind=kind)
     with sessions() as db:
         check = db.get(EditorialReviewTask, cid)
+        snapshot = deepcopy(check.source_snapshot)
+        snapshot["digest_sources"]["kind"] = kind
+        check.source_snapshot = snapshot
         check.provider, check.model, check.reasoning_effort = (
             "deepseek",
             settings.deepseek_model,
@@ -616,8 +677,9 @@ def test_digest_review_uses_larger_output_budget(published, monkeypatch):
         )
         db.commit()
 
-    def model(directory, model, effort, timeout, key, budget):
+    def model(directory, model, effort, timeout, key, budget, *, full_read_budget=False):
         assert budget == settings.paper_output_tokens
+        assert full_read_budget == (kind == "weekly")
         assert model == settings.deepseek_model and effort == settings.deepseek_reasoning_effort
         source = json.loads((directory / "source.json").read_text())
         return clean_result(source), {"input_tokens": 42000}

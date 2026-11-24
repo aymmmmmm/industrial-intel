@@ -1,5 +1,6 @@
 """Bounded DeepSeek JSON generation with private credentials and sanitized logs."""
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ import httpx
 from .codex_provider import GenerationFailure
 
 API_URL = "https://api.deepseek.com/chat/completions"
+DEFAULT_IO_TIMEOUT = 60
 
 
 def read_key(path: Path) -> str:
@@ -41,7 +43,16 @@ def usage_data(value):
     return result
 
 
-def run_deepseek(run_dir: Path, model: str, effort: str, timeout: int, key_path: Path, max_tokens: int):
+def run_deepseek(
+    run_dir: Path,
+    model: str,
+    effort: str,
+    timeout: int,
+    key_path: Path,
+    max_tokens: int,
+    *,
+    full_read_budget: bool = False,
+):
     started = time.monotonic()
     usage, actual_model, outcome, status = None, None, "failed", None
     finish_reason = None
@@ -68,29 +79,56 @@ def run_deepseek(run_dir: Path, model: str, effort: str, timeout: int, key_path:
             ],
         }
         (run_dir / "provider-request.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2))
-        network_timeout = httpx.Timeout(min(timeout, 60), connect=min(timeout, 15))
-        with httpx.Client(timeout=network_timeout, trust_env=False, follow_redirects=False) as client:
-            with client.stream(
-                "POST", API_URL, headers={"Authorization": "Bearer " + key}, json=payload
-            ) as response:
-                status = response.status_code
-                if status != 200:
-                    reasons = {
-                        401: ("authentication", "DeepSeek 密钥验证失败"),
-                        402: ("insufficient_balance", "DeepSeek 账户余额不足"),
-                        429: ("rate_limit", "DeepSeek 请求受限，请稍后手动重试"),
-                    }
-                    code, message = reasons.get(
-                        status, ("deepseek_http_error", f"DeepSeek 请求失败（HTTP {status}）")
-                    )
-                    raise GenerationFailure(code, message + "；未自动重试")
-                data = bytearray()
-                for chunk in response.iter_bytes():
-                    if time.monotonic() - started > timeout:
-                        raise GenerationFailure("timeout", f"生成超过 {timeout} 秒，已停止等待；未自动重试")
-                    data.extend(chunk)
-                    if len(data) > 4_000_000:
-                        raise GenerationFailure("response_too_large", "DeepSeek 响应超过大小限制")
+        network_timeout = httpx.Timeout(min(timeout, DEFAULT_IO_TIMEOUT), connect=min(timeout, 15))
+        request = {"headers": {"Authorization": "Bearer " + key}, "json": payload}
+        data = bytearray()
+
+        def check_status(response):
+            nonlocal status
+            status = response.status_code
+            if status != 200:
+                reasons = {
+                    401: ("authentication", "DeepSeek 密钥验证失败"),
+                    402: ("insufficient_balance", "DeepSeek 账户余额不足"),
+                    429: ("rate_limit", "DeepSeek 请求受限，请稍后手动重试"),
+                }
+                code, message = reasons.get(
+                    status, ("deepseek_http_error", f"DeepSeek 请求失败（HTTP {status}）")
+                )
+                raise GenerationFailure(code, message + "；未自动重试")
+
+        def add_chunk(chunk):
+            if time.monotonic() - started > timeout:
+                raise GenerationFailure("timeout", f"生成超过 {timeout} 秒，已停止等待；未自动重试")
+            data.extend(chunk)
+            if len(data) > 4_000_000:
+                raise GenerationFailure("response_too_large", "DeepSeek 响应超过大小限制")
+
+        if full_read_budget:
+            network_timeout.read = timeout
+
+            async def read_response():
+                async with httpx.AsyncClient(
+                    timeout=network_timeout, trust_env=False, follow_redirects=False
+                ) as client:
+                    async with client.stream("POST", API_URL, **request) as response:
+                        check_status(response)
+                        async for chunk in response.aiter_bytes():
+                            add_chunk(chunk)
+
+            # Non-streaming weekly reviews can be silent while the model reasons.
+            # Bound the full exchange even when the next body chunk never arrives.
+            remaining = timeout - (time.monotonic() - started)
+            try:
+                asyncio.run(asyncio.wait_for(read_response(), timeout=remaining))
+            except asyncio.TimeoutError:
+                raise GenerationFailure("timeout", f"生成超过 {timeout} 秒，已停止等待；未自动重试") from None
+        else:
+            with httpx.Client(timeout=network_timeout, trust_env=False, follow_redirects=False) as client:
+                with client.stream("POST", API_URL, **request) as response:
+                    check_status(response)
+                    for chunk in response.iter_bytes():
+                        add_chunk(chunk)
         try:
             envelope = json.loads(data)
             if not isinstance(envelope, dict):
