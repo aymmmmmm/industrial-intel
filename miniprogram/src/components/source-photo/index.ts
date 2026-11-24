@@ -1,4 +1,4 @@
-import { copyImageSource, readPhoto } from "../../lib/source-photo";
+import { copyImageSource, previewCachedPhoto, readPhoto } from "../../lib/source-photo";
 
 interface PhotoState {
   path: string;
@@ -83,6 +83,9 @@ Component({
   },
   methods: {
     copyImageSource,
+    previewPhoto() {
+      if (!this.data.compact) previewCachedPhoto(this.data.photo?.url || "");
+    },
     failPhoto(url: string) {
       this.setData({ failed: true, src: "" });
       if (this.data.compact) this.triggerEvent("unavailable", { url });

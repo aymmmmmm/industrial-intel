@@ -1,7 +1,7 @@
 <view class="frame {{compact ? (failed ? '' : 'thumb') : 'figure'}}">
   <image wx:if="{{src}}" class="photo" src="{{src}}"
     mode="{{compact ? 'aspectFit' : 'widthFix'}}" aria-label="{{photo.caption}}"
-    data-src="{{src}}" binderror="imageError" />
+    data-src="{{src}}" bindtap="previewPhoto" binderror="imageError" />
   <block wx:if="{{!compact}}">
     <view wx:if="{{photo.caption}}" class="caption">{{photo.caption}}</view>
     <view class="credit">

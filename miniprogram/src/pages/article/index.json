@@ -5,6 +5,7 @@
     "article-card": "/components/article-card/index",
     "content-section": "/components/content-section/index",
     "source-sheet": "/components/source-sheet/index",
+    "figure-reference": "/components/figure-reference/index",
     "source-photo": "/components/source-photo/index"
   }
 }

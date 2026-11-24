@@ -1,4 +1,3 @@
-import { copyImageSource } from "../../lib/source-photo";
 import { ApiError, request, query, hasSession } from "../../lib/api";
 import { Article, Report, Evidence, Tap } from "../../lib/types";
 import {
@@ -23,7 +22,6 @@ Component({
   },
   methods: {
     ...scrollMethods,
-    copyImageSource,
     onLoad(q: Record<string, string>) {
       this.setData({ id: q.id || "", reportId: q.report || "" });
     },

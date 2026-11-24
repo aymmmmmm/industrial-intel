@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
@@ -23,7 +23,9 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from .config import PROJECT_ROOT, settings
 from .extraction import ImportFailure, canonical_url, download
 
-FIGURE_REVISION = 3
+FIGURE_REVISION = 6
+RASTER_SOURCE = 'img[src]:not([src=""]), img[data-src]:not([data-src=""]), img[nitro-lazy-src]:not([nitro-lazy-src=""])'
+VECTOR_SOURCE = 'object[type="image/svg+xml"][data]'
 MAX_IMAGES = 2
 MAX_BYTES = 1_500_000
 RASTER_MEDIA = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -206,12 +208,14 @@ def _html_figures(soup, url):
         caption = fig.find("figcaption") if fig else (adjacent if adjacent and adjacent.name == "figcaption" else None)
         label = _caption_text(caption) if caption else _clean(img.get("alt"))
         if img.name == "object":
-            # Only use the numbered figure caption and its page anchor. Never open an embedded SVG.
-            if not fig or not fig.get("id") or not caption or not FIGURE.match(label) or fig.find("img"):
+            # An external object must identify a numbered figure. Its source is handled separately.
+            if not fig or not fig.get("id") or not caption or not FIGURE.match(label) or fig.select_one(RASTER_SOURCE):
                 continue
-            src = ""
+            src = img["data"]
         else:
             src = img.get("data-src") or img.get("nitro-lazy-src") or img.get("src") or ""
+            if not src and fig and fig.select_one(VECTOR_SOURCE):
+                continue
         if DECORATIVE.search(label + " " + src) or img.get("role") == "presentation":
             continue
         # Some CMS publish visible captions as a sibling paragraph in the image wrapper.
@@ -265,7 +269,8 @@ def _html_figures(soup, url):
                 "source_url": source_url,
                 "asset": img_url,
                 "figure_license": scoped.get("href") if scoped else None,
-                "ambiguous": bool(fig and len(fig.select("img")) > 1),
+                "ambiguous": bool(fig and len(fig.select(f"{RASTER_SOURCE}, {VECTOR_SOURCE}")) > 1),
+                "vector": img.name == "object",
                 "context_only": bool(context_label),
             }
         )
@@ -295,10 +300,41 @@ def _fetch(url, origin, accepted, deadline, limit):
     ]
 
 
+def _original_preview(row, arxiv_version=None):
+    """Return a publisher-hosted image for an explicit reader tap."""
+    if not row["asset"] or row["ambiguous"]:
+        return {}
+    page, asset = urlsplit(row["source_url"]), urlsplit(row["asset"])
+    if asset.scheme != "https" or asset.username or asset.password or asset.port:
+        return {}
+    arxiv = re.fullmatch(r"/html/(\d{4}\.\d{4,5})(v\d+)?/?", page.path)
+    if page.netloc == asset.netloc == "arxiv.org" and arxiv:
+        paper = re.fullmatch(r"/html/(\d{4}\.\d{4,5})(v\d+)/[^?#]+", asset.path)
+        version = arxiv_version or (arxiv[1] + arxiv[2] if arxiv[2] else None)
+        if not paper or paper[1] != arxiv[1] or paper[1] + paper[2] != version:
+            return {}
+        name = asset.path.lower()
+        if row["vector"] and name.endswith(".svg"):
+            return {"preview_url": row["asset"], "preview_kind": "svg"}
+        if not name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            return {}
+    elif page.netloc in {"www.emqx.com", "emqx.com"} and asset.netloc == "assets.emqx.com":
+        if not re.fullmatch(r"/images/[a-zA-Z0-9_-]+\.(?:png|webp|jpe?g)", asset.path, re.I):
+            return {}
+    elif page.netloc == asset.netloc == "litmus.io" and asset.path == "/_next/image":
+        target = parse_qs(asset.query).get("url", [])
+        if len(target) != 1 or not target[0].startswith("https://images.ctfassets.net/7xdd0wzmxlfo/"):
+            return {}
+    else:
+        return {}
+    return {"preview_url": row["asset"], "preview_kind": "raster"}
+
+
 def _remember(result, row, key=None, creator="", license_url=""):
     ref = {"caption": row["caption"][:600], "source_url": row["source_url"]}
-    if ref not in result["links"] and len(result["links"]) < 4:
-        result["links"].append(ref)
+    link = {**ref, **row.get("preview", {})}
+    if link not in result["links"] and len(result["links"]) < 4:
+        result["links"].append(link)
     if key and all(image["key"] != key for image in result["images"]):
         result["images"].append({**ref, "key": key, "attribution": creator, "license": license_url})
 
@@ -313,7 +349,16 @@ def _html(raw, url, deadline, result):
     doc_license = soup.select_one('head link[rel~="license"][href]')
     rights = _license_url(doc_license["href"]) if doc_license else ""
     abstract = _arxiv_abstract(url, soup)
-    if not rights and abstract:
+    # arXiv includes the version's license outside the submitted article in its own infobox.
+    notice = soup.select_one("#infobox > a#license-tr")
+    archived_notice = (
+        _clean(notice.get_text(" ", strip=True)) if abstract and notice
+        and notice.get("href") == "https://info.arxiv.org/help/license/index.html#licenses-available"
+        else ""
+    )
+    if archived_notice == "License: CC BY 4.0":
+        rights = rights or "https://creativecommons.org/licenses/by/4.0/"
+    if not rights and abstract and not archived_notice:
         try:
             abstract_html = BeautifulSoup(
                 _fetch(abstract, origin, HTML_MEDIA, deadline, 1_000_000), "html.parser"
@@ -326,11 +371,17 @@ def _html(raw, url, deadline, result):
         except ImportFailure as err:
             if not any(t in str(err) for t in ("HTTP 404", "HTTP 403", "离开原文", "保留地址")):
                 result.update(retry=True, reason=str(err)[:160])
+    arxiv_version = abstract.rsplit("/", 1)[1] if abstract else None
     for row in rows:
+        if arxiv_version:
+            anchor = urlsplit(row["source_url"]).fragment
+            row["source_url"] = "https://arxiv.org/html/" + arxiv_version + ("#" + anchor if anchor else "")
+        row["preview"] = _original_preview(row, arxiv_version)
         _remember(result, row)
         license_url = _license_url(row["figure_license"]) if row["figure_license"] is not None else rights
         if (
             not license_url
+            or (origin == "arxiv.org" and not row["preview"])
             or row.get("context_only")
             or not credit
             or row["ambiguous"]
@@ -340,7 +391,16 @@ def _html(raw, url, deadline, result):
         ):
             continue
         try:
-            key = _store(_fetch(row["asset"], origin, RASTER_MEDIA, deadline, 5_000_000))
+            if row["vector"]:
+                if row["preview"].get("preview_kind") != "svg":
+                    continue
+                from .licensed_svg import rasterize
+
+                raw = _fetch(row["asset"], origin, frozenset({"image/svg+xml"}), deadline, 1_000_000)
+                png = rasterize(raw, deadline)
+                key = _store(png) if png else None
+            else:
+                key = _store(_fetch(row["asset"], origin, RASTER_MEDIA, deadline, 5_000_000))
         except ImportFailure as err:
             if not any(
                 t in str(err)

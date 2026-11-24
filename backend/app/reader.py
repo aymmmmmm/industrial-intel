@@ -5,12 +5,12 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .article_images import cached_image_path
-from .reader_figures import document_ids_by_article, reader_figures
+from .reader_figures import document_ids_by_article, reader_figures, source_qr
 from .auth import optional_member, require_member
 from .config import PROJECT_ROOT
 from .content import article_data
@@ -236,6 +236,17 @@ def article_image(article_id: str, version_id: str, key: str, db: Session = Depe
     return FileResponse(
         path, headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
     )
+
+
+@router.get("/articles/{article_id}/figure-links/{version_id}/{key}/qr.png")
+def figure_source_qr(article_id: str, version_id: str, key: str, db: Session = Depends(get_db)):
+    _, version = published(db, article_id)
+    if version_id not in document_ids_by_article(db, [version])[article_id]:
+        raise HTTPException(404, "原图出处不存在")
+    png = source_qr(version_id, key)
+    if png is None:
+        raise HTTPException(404, "原图出处不存在")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-cache"})
 
 
 @router.put("/articles/{article_id}/state")

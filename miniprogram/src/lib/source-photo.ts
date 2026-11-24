@@ -3,6 +3,19 @@ import { Tap } from "./types";
 
 // The reader API publishes immutable, version-specific image paths.
 const imagePath = /^\/api\/reader\/articles\/[\w-]+\/images\/[\w-]+\/[\w-]+\.(?:png|jpe?g)$/i;
+const qrPath = /^\/api\/reader\/articles\/[\w-]+\/figure-links\/[\w-]+\/[a-f0-9]{20}\/qr\.png$/i;
+const apiOrigin = API_BASE.replace(/\/api\/?$/, "");
+export function qrImageUrl(path: string) {
+  return qrPath.test(path) ? apiOrigin + path : "";
+}
+export function previewCachedPhoto(path: string) {
+  if (!imagePath.test(path)) return;
+  const url = apiOrigin + path;
+  wx.previewImage({
+    urls: [url], current: url,
+    fail: () => wx.showToast({ title: "原图暂时无法打开", icon: "none" }),
+  });
+}
 const recent = new Map<string, ArrayBuffer>();
 const inFlight = new Map<string, Promise<ArrayBuffer>>();
 
@@ -14,7 +27,7 @@ export function readPhoto(path: string): Promise<ArrayBuffer> {
   if (loading) return loading;
   const load = new Promise<ArrayBuffer>((resolve, reject) => {
     wx.request<ArrayBuffer>({
-      url: API_BASE.replace(/\/api\/?$/, "") + path,
+      url: apiOrigin + path,
       method: "GET",
       responseType: "arraybuffer",
       timeout: 15000,

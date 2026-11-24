@@ -25,10 +25,7 @@
         bindsource="showSource"
     /></view>
     <source-photo class="source-photo" wx:for="{{value.images}}" wx:key="url" photo="{{item}}" />
-    <view wx:for="{{value.image_references}}" wx:key="index" class="source-image-ref">
-      <view>{{item.caption}}</view>
-      <button class="link" data-url="{{item.source_url}}" bindtap="copyImageSource">复制原图出处</button>
-    </view>
+    <figure-reference wx:for="{{value.image_references}}" wx:key="index" figure="{{item}}" />
     <view id="insight"
       ><content-section
         tone="insight"

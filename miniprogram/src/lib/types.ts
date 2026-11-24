@@ -44,6 +44,9 @@ export interface Content {
   insight: Section;
 }
 export interface ImageReference {
+  preview_kind?: "raster" | "svg";
+  preview_url?: string;
+  source_qr_url?: string;
   caption: string;
   source_url: string;
 }
