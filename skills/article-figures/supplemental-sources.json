@@ -49,12 +49,12 @@
     "article_source_url": "https://www.seeq.com/resources/blog/how-mining-and-metals-companies-can-optimize-critical-minerals-operations/",
     "caption": "Seeq 官方技术说明补充图｜图 3 用带箭头的连线标出七个浮选液位信号之间的方向关系，供工程师追查振荡可能从哪里传来。",
     "source_url": "https://www.seeq.com/resources/blog/advanced-analytics-for-process-control-engineers/",
-    "preview_url": "https://www.seeq.com/wp-content/uploads/2021/10/image-5.png",
+    "preview_url": "https://cdn-ilfamnp.nitrocdn.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/rev-cb09478/www.seeq.com/wp-content/uploads/2021/10/image-5.png",
     "preview_kind": "raster",
     "verified_on": "2026-11-24",
     "dimensions": [720,420],
-    "sha256": "341e43408f5b23b7b8453cca75e7f58677a870268a75dfe890c8f38340b1b9fa",
-    "rgba_sha256": "b9724b4df3e9b048256ae5420e9a6d6b8357a8f4bcc6b1955ede58f5c28932a5"
+    "sha256": "e894ba761239a7f9866b74a01f22298b809da9681a26cd075b6632e153bedf08",
+    "rgba_sha256": "40bef536c78907f74d0d9ccf14b4db7df89cf61138e883bb77d3584be42c0946"
   },
   {
     "id": "nvidia-fox-factory-manager-architecture",

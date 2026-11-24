@@ -4,6 +4,7 @@ from functools import lru_cache
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 from .config import PROJECT_ROOT
+from .supplemental_health import current_link, health_issues, refresh_due
 
 
 ARTICLE_BODY = '[itemprop="articleBody"], .post-body, .entry-content, .wp-block-post-content'
@@ -66,7 +67,7 @@ def linked_manual_figures(soup, source_url):
 
 
 def supplemental_links(article_id, document_version_id, document_links=()):
-    return [
+    matching = [
         row for row in _catalog()
         if (row.get("article_id") == article_id and row.get("document_version_id") == document_version_id)
         or any(
@@ -76,3 +77,12 @@ def supplemental_links(article_id, document_version_id, document_links=()):
             for link in document_links
         )
     ]
+    return [current_link(row) for row in matching]
+
+
+def refresh_supplemental_figures(limit=None):
+    return refresh_due(_catalog(), limit)
+
+
+def supplemental_issues():
+    return health_issues(_catalog())

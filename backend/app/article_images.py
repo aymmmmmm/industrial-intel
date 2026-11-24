@@ -23,9 +23,9 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from .config import PROJECT_ROOT, settings
 from .extraction import ImportFailure, canonical_url, download
 from .supplemental_figures import linked_manual_figures
-from .figure_candidates import captioned_zoom, decorative_element, raster_candidates
+from .figure_candidates import captioned_zoom, decorative_element, original_asset_url, raster_candidates
 
-FIGURE_REVISION = 9
+FIGURE_REVISION = 10
 SEEQ_SCREENSHOT = re.compile(
     r"https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/"
     r"rev-[0-9a-f]+/www\.seeq\.com/wp-content/uploads/(Screenshot[-\w.]+\.(?:png|jpe?g|webp))"
@@ -76,8 +76,12 @@ def read_document_images(version_id):
     if not ID.fullmatch(version_id):
         return missing
     try:
-        return json.loads((_root() / "documents" / (version_id + ".json")).read_text())
-    except FileNotFoundError:
+        snapshot = json.loads((_root() / "documents" / (version_id + ".json")).read_text())
+        if (isinstance(snapshot, dict) and isinstance(snapshot.get("images"), list)
+                and isinstance(snapshot.get("links"), list) and "status" in snapshot):
+            return snapshot
+        return missing
+    except (FileNotFoundError, ValueError):
         return missing
 
 
@@ -218,25 +222,35 @@ def _reviewed_original(soup, url):
         if (decorative_element(img) or img.find_parent(["nav", "footer", "aside", "template", "noscript", "a"])
                 or img.find_parent(attrs={"hidden": True}) or img.find_parent(attrs={"aria-hidden": "true"})):
             continue
-        for asset in raster_candidates(img, url):
-            if approved.startswith("https://www.seeq.com/wp-content/uploads/"):
-                asset = re.sub(
-                    r"^https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/rev-[0-9a-f]+/",
-                    "https://", asset,
-                )
-            if asset == approved:
-                return [{
-                    "caption": review["caption"], "source_url": url, "asset": approved,
-                    "figure_license": None, "ambiguous": False, "vector": False, "wp_image": None,
-                    "context_only": True, "dimensions": review["dimensions"], "reviewed_sha256": review["sha256"],
-                    "reviewed_rgba_sha256": review["rgba_sha256"],
-                }]
+        matches = [asset for asset in raster_candidates(img, url) if original_asset_url(asset) == approved]
+        if matches:
+            return [{
+                "caption": review["caption"], "source_url": url, "asset": approved,
+                "asset_candidates": list(dict.fromkeys([*matches, approved])),
+                "figure_license": None, "ambiguous": False, "vector": False, "wp_image": None,
+                "context_only": True, "dimensions": review["dimensions"], "reviewed_sha256": review["sha256"],
+                "reviewed_rgba_sha256": review["rgba_sha256"],
+            }]
     return []
+
+
+def _lead_for_review(soup, url):
+    if not soup.select_one('head link[rel~="canonical"][href]') or not _canonical_article_matches(soup, url):
+        return None
+    social = {original_asset_url(tag["content"]) for tag in soup.select('head meta[property="og:image"][content]')}
+    for img in soup.select(".post-featured-image img.wp-post-image, [data-framer-name='Founder Story'] img"):
+        if (decorative_element(img) or img.find_parent(["aside", "footer", "nav", "template", "noscript", "a"])
+                or img.find_parent(attrs={"hidden": True}) or img.find_parent(attrs={"aria-hidden": "true"})):
+            continue
+        for asset in raster_candidates(img, url):
+            if original_asset_url(asset) in social and not DECORATIVE.search(asset + " " + _clean(img.get("alt"))):
+                return {"asset": asset, "source_url": url, "reason": "原文有题图，画面与正文的关系待核对"}
 
 
 def _html_figures(soup, url):
     reviewed = _reviewed_original(soup, url)
-    scope = soup.select_one("article") or soup.select_one("main") or soup.select_one('[role="main"]')
+    scope = (soup.select_one("article") or soup.select_one("main") or soup.select_one('[role="main"]')
+             or soup.select_one('[itemprop="articleBody"], .entry-content, .post-body, .wp-block-post-content'))
     if not scope:
         return reviewed
     rows = []
@@ -365,7 +379,7 @@ def _fetch(url, origin, accepted, deadline, limit, *, exact=False):
 
 def _publisher_asset_id(row, url):
     if row.get("reviewed_sha256"):
-        return ("reviewed", url) if url == row["asset"] else None
+        return ("reviewed", row["asset"]) if original_asset_url(url) == row["asset"] else None
     page, asset = urlsplit(row["source_url"]), urlsplit(url)
     if (row["ambiguous"] or row["vector"] or THIRD_PARTY.search(row["caption"]) or page.scheme != "https"
             or asset.scheme != "https" or asset.username or asset.password or asset.port or page.netloc == "arxiv.org"):
@@ -438,16 +452,20 @@ def _refresh_publisher_previews(rows, url, deadline, result, previous):
         raw = _fetch(url, urlsplit(url).netloc, HTML_MEDIA, deadline, settings.import_max_bytes, exact=True)
         current = BeautifulSoup(raw, "html.parser")
         if not _canonical_article_matches(current, url):
+            result["unavailable_previews"] = [{"source_url": url, "reason": "当前原文的规范地址已改变"}]
             return
         live_rows = _html_figures(current, url)
     except ImportFailure as err:
         if any(marker in str(err) for marker in ("HTTP 404", "HTTP 410", "重定向到了其他地址", "离开原文")):
+            result["unavailable_previews"] = [{"source_url": url, "reason": str(err)[:160]}]
             return
         result.update(retry=True, reason=str(err)[:160])
         live_rows = None
     verified = 0
     last_error = None
     for row, identities in targets:
+        transient = None
+        retain_prior = False
         row["preview"] = {}
         prior = next((link.get("preview_url", "") for link in previous.get("links", [])
                       if link["source_url"] == row["source_url"] and link["caption"] == row["caption"]), "")
@@ -478,14 +496,22 @@ def _refresh_publisher_previews(rows, url, deadline, result, previous):
             except ImportFailure as err:
                 if any(marker in str(err) for marker in ("HTTP 404", "HTTP 410", "内容类型", "大小限制", "重定向到了其他地址", "离开原文", "保留地址")):
                     continue
-                last_error = str(err)[:160]
-                if prior and prior not in candidates:
-                    candidates.append(prior)
-                if asset != prior or not prior_stamp:
-                    continue
-                result.setdefault("preview_verified_at", {})[asset] = prior_stamp
+                transient = str(err)[:160]
+                if asset == prior and prior_stamp and "HTTP 403" not in str(err):
+                    retain_prior = True
+                continue
             row["preview"] = {"preview_url": asset, "preview_kind": "raster"}
             break
+        if not row["preview"] and transient:
+            last_error = transient
+            if retain_prior:
+                row["preview"] = {"preview_url": prior, "preview_kind": "raster"}
+                result.setdefault("preview_verified_at", {})[prior] = prior_stamp
+        if not row["preview"]:
+            result.setdefault("unavailable_previews", []).append({
+                "source_url": row["source_url"], "caption": row["caption"],
+                "reason": transient or "当前原文未能确认可打开的同一张图",
+            })
         if verified >= MAX_IMAGES:
             break
     if last_error and verified < MAX_IMAGES:
@@ -530,6 +556,8 @@ def _html(raw, url, deadline, result, previous=None):
         result["supplemental_links"] = supplemental
     rows = _html_figures(soup, url)
     if not rows:
+        if candidate := _lead_for_review(soup, url):
+            result["review_candidates"] = [candidate]
         return
     origin = urlsplit(url).netloc
     credit = _credits(soup)
@@ -602,6 +630,9 @@ def _html(raw, url, deadline, result, previous=None):
             _remember(result, row, key, credit, license_url)
         if len(result["images"]) >= MAX_IMAGES:
             break
+    if not result["images"] and not any(link.get("preview_url") for link in result["links"]):
+        if not any(row.get("reviewed_sha256") for row in rows) and (candidate := _lead_for_review(soup, url)):
+            result["review_candidates"] = [candidate]
 
 
 def _pdf_pages(path, first, last, *, images, deadline):
@@ -825,6 +856,8 @@ def collect_document_images(version):
         result["status"] = "ready"
     elif result["links"] or result.get("supplemental_links"):
         result["status"] = "references"
+    elif result.get("review_candidates"):
+        result["status"] = "needs_review"
     result["checked_at"] = datetime.now(timezone.utc).isoformat()
     _atomic(_root() / "documents" / (version.id + ".json"), json.dumps(result, ensure_ascii=False).encode())
     return result

@@ -41,7 +41,7 @@ def raster(size, color, compression=6):
 def test_reviewed_original_requires_archive_live_and_exact_file(monkeypatch, url):
     review = media._reviewed_originals()[url]
     archived = reviewed_html(url, review)
-    live = reviewed_html(url, review, use_cdn=True)
+    live = reviewed_html(url, review)
     valid = raster(review["dimensions"], "white")
     changed = raster(review["dimensions"], "gray")
     with Image.open(BytesIO(valid)) as image:
@@ -84,7 +84,9 @@ def test_reviewed_original_requires_archive_live_and_exact_file(monkeypatch, url
         responses[review["asset"]] = changed_raster
         assert "preview_url" not in collect(archived, manifest)["links"][0]
     responses[review["asset"]] = changed
-    assert "preview_url" not in collect(archived, manifest)["links"][0]
+    unavailable = collect(archived, manifest)
+    assert "preview_url" not in unavailable["links"][0]
+    assert unavailable["unavailable_previews"][0]["source_url"] == url
     responses[review["asset"]] = media.ImportFailure("来源返回 HTTP 503")
     retry = collect(archived, manifest)
     assert retry["retry"] and retry["links"] == manifest["links"]
@@ -114,4 +116,32 @@ def test_unreviewed_article_with_same_title_image_is_not_eligible(monkeypatch):
     monkeypatch.setattr(media, "_fetch", lambda *args, **kwargs: pytest.fail("unreviewed article"))
     result = {"images": [], "links": []}
     media._html(reviewed_html(other_url, review), other_url, time.monotonic() + 5, result)
-    assert result == {"images": [], "links": []}
+    assert not result["images"] and not result["links"]
+    assert result["review_candidates"][0]["source_url"] == other_url
+    assert result["review_candidates"][0]["asset"] == review["asset"]
+    for bad in (reviewed_html(other_url, review, other_section=True),
+                reviewed_html(other_url, review, canonical=AMESA), reviewed_html(other_url, review, og=False)):
+        result = {"images": [], "links": []}
+        media._html(bad, other_url, time.monotonic() + 5, result)
+        assert "review_candidates" not in result
+
+
+def test_live_declared_cdn_retains_reviewed_identity_and_updates_reader(monkeypatch):
+    review = media._reviewed_originals()[SEEQ]
+    archived = reviewed_html(SEEQ, review)
+    live = reviewed_html(SEEQ, review, use_cdn=True)
+    calls = []
+
+    def raster(url, dimensions, deadline, file_hash, pixel_hash):
+        calls.append(url)
+        assert pixel_hash == review["rgba_sha256"] and file_hash == review["sha256"]
+        if url == review["asset"]:
+            raise media.ImportFailure("来源返回 HTTP 403")
+        return True
+
+    monkeypatch.setattr(media, "_fetch", lambda *args, **kwargs: live)
+    monkeypatch.setattr(media, "_publisher_raster", raster)
+    result = {"images": [], "links": []}
+    media._html(archived, SEEQ, time.monotonic() + 5, result)
+    assert len(calls) == 1 and urlsplit(calls[0]).hostname == "cdn-ilfamnp.nitrocdn.com"
+    assert result["links"][0]["preview_url"] == calls[0] and not result.get("retry")

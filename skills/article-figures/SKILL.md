@@ -47,3 +47,7 @@ PYTHONPATH=backend backend/.venv/bin/python -m app.figure_worker --limit 10
 ```
 
 检查 `GET /api/reader/articles/{article_id}` 的 `images` 和 `image_references`。前者返回正文用图，后者通过 `preview_url`、`preview_kind` 和 `source_qr_url` 提供原站图或原文二维码。实际请求图片，核对格式和对应图注。逐篇报告正文可展示、只能点开原站图、只能看原文三类结果。无匹配图、等待重试及手机实测另行注明。
+
+在后台「运行状态」查看「文章配图」。定时任务每五分钟检查一次，新发布且尚未处理的原文优先。最近十五分钟没有完成检查时，后台会提示。运行 `PYTHONPATH=backend backend/.venv/bin/python -m app.figure_worker --status` 可查看待核对的原文题图、待重试的原文及异常手册页。打开题图与原文逐项比对，再决定是否提供给读者。
+
+已收录的官方补充图每日复核。原站明确拒绝访问、撤下图片或替换了画面时，读者仍能打开手册出处。复核会检查该页声明的其他图片地址，只有文件或完整像素与已登记的图片吻合时才恢复原图入口。暂时连不上时每六小时重试。厂家重新压缩导致像素发生变化时，人工对照图中数据、文字和适用范围，确认后更新登记。

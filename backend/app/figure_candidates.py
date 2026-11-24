@@ -110,6 +110,15 @@ def decorative_element(img):
     )
 
 
+def original_asset_url(url):
+    """Map a publisher-declared Seeq CDN rendition to its exact uploads path."""
+    match = re.fullmatch(
+        r"https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/"
+        r"rev-[0-9a-f]+/(www\.seeq\.com/wp-content/uploads/[\w./%-]+)", url,
+    )
+    return "https://" + match[1] if match else url
+
+
 def raster_candidates(img, page):
     picture = img.parent if img.parent and img.parent.name == "picture" else None
     sources = picture.find_all("source", recursive=False) if picture else []

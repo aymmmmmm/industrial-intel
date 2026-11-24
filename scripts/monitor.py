@@ -65,6 +65,24 @@ def public_health():
         return {"status": "unknown", "detail": "公网入口配置或检查结果不可读取"}
 
 
+def figure_check(data_dir, now):
+    try:
+        tick = json.loads((data_dir / "operations" / "figure-tick.json").read_text())
+        elapsed = now - datetime.fromisoformat(tick["checked_at"])
+        if elapsed > timedelta(minutes=15):
+            return "critical", f"配图任务已 {int(elapsed.total_seconds() // 60)} 分钟没有完成检查"
+        retries = len(tick["retries"])
+        issues = len(tick["manual_issues"])
+        unavailable = len(tick.get("unavailable_previews", []))
+        candidates = len(tick["review_candidates"])
+        errors = tick["processed"].get("error", 0)
+        return ("warning" if retries or issues or errors or candidates or unavailable else "ok",
+                f"已发布文章关联原文 {tick['documents']} 份，题图待核对 {candidates} 张，"
+                f"原文待重试 {retries} 份，原站预览异常 {unavailable} 项，官方补充图异常 {issues} 张，本轮处理错误 {errors} 项")
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown", "尚无可读取的配图定时检查结果"
+
+
 def main():
     from redis import Redis
     from sqlalchemy import create_engine, func, select, text
@@ -140,6 +158,7 @@ def main():
             )
         except Exception:
             add(name, label, "unknown", "未能读取服务状态")
+    add("article_figures", "文章配图", *figure_check(settings.data_dir, now))
     engine = create_engine(
         settings.database_url,
         connect_args={"connect_timeout": 5},

@@ -81,9 +81,13 @@ def reader_figures(article_id, document_ids):
     references = [ref for ref in references if (ref["caption"], ref["source_url"]) not in shown]
     references.sort(key=lambda ref: not ref.get("preview_url"))
     references = references[:2]
-    original_previews = {ref.get("preview_url") for ref in references}
+    shown.update((ref["caption"], ref["source_url"]) for ref in references)
+    original_previews = {ref["preview_url"] for ref in references if ref.get("preview_url")}
     for ref in supplements:
-        if ref["preview_url"] not in original_previews and (ref["caption"], ref["source_url"]) not in shown:
+        identity = (ref["caption"], ref["source_url"])
+        if ref.get("preview_url") not in original_previews and identity not in shown:
             references.append(ref)
-            original_previews.add(ref["preview_url"])
+            shown.add(identity)
+            if ref.get("preview_url"):
+                original_previews.add(ref["preview_url"])
     return {"images": images, "image_references": references}
