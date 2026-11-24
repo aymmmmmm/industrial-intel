@@ -1,10 +1,11 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import digests, digest_worker
+from . import automatic_publication, digests, digest_worker, generation
 from .auth import optional_member, require_admin
 from .codex_provider import GenerationFailure
 from .config import settings
@@ -12,7 +13,7 @@ from .content import audit
 from .db import get_db
 from .reader import diagram_preview
 from .reader_figures import reader_figures
-from .models import Article, DigestIssue, DigestSchedule, DigestTask, Member, now
+from .models import Article, DigestIssue, DigestSchedule, DigestTask, EditorialReviewTask, Member, now
 from .schemas import PublishInput, RevisionInput
 
 router = APIRouter()
@@ -201,6 +202,57 @@ def edit(
     version = digests.save_version(db, issue, task, content, member)
     issue.automatic_hold = True
     audit(db, member, "digest.edit", issue.id, {"version": version.number})
+    db.commit()
+    return digests.issue_data(db, issue)
+
+
+@router.post(BASE + "/{issue_id}/review-corrections")
+def review_corrections(
+    issue_id: str,
+    data: digests.ReviewCorrections,
+    member: Member = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    from .auxiliary_review import validate_result
+
+    issue = get_issue(db, issue_id, data.expected_revision)
+    old = digests.latest_version(db, issue)
+    if issue.kind != "weekly" or issue.first_published_at or issue.published_version:
+        raise HTTPException(409, "仅能修订尚未发布的定时周报")
+    reason = automatic_publication.digest_scope(db, issue, old)
+    if reason:
+        raise HTTPException(409, reason)
+    check = db.get(EditorialReviewTask, data.review_id)
+    if not check or (check.digest_id, check.version, check.status) != (issue.id, old.number, "succeeded"):
+        raise HTTPException(409, "需要本版已完成的独立审核")
+    task = db.get(DigestTask, old.task_id)
+    if task.source_hash != generation.prompt_hash(generation.serialize(task.source_snapshot)):
+        raise HTTPException(409, "冻结来源记录已变化")
+    try:
+        if automatic_publication.reviewed_digest_snapshot(db, issue, old, check) != check.source_snapshot:
+            raise HTTPException(409, "原文或周报已变化，请重新核对")
+        findings = validate_result(check.result, check.source_snapshot)["issues"]
+        body = digests.corrected_weekly_content(old.content, task.source_snapshot, findings, data.corrections)
+    except (GenerationFailure, ValidationError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    version = digests.save_version(db, issue, task, body, member)
+    audit(
+        db,
+        member,
+        "digest.review_correction",
+        issue.id,
+        {
+            "previous_version": old.number,
+            "version": version.number,
+            "task_id": task.id,
+            "source_hash": task.source_hash,
+            "review_id": check.id,
+            "review_hash": generation.prompt_hash(generation.serialize(check.result)),
+            "previous_content_hash": generation.prompt_hash(generation.serialize(old.content)),
+            "content_hash": generation.prompt_hash(generation.serialize(version.content)),
+            "corrections": [c.model_dump() for c in data.corrections],
+        },
+    )
     db.commit()
     return digests.issue_data(db, issue)
 

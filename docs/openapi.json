@@ -3190,6 +3190,53 @@
           }
         }
       }
+    },
+    "/api/admin/digests/{issue_id}/review-corrections": {
+      "post": {
+        "summary": "Review Corrections",
+        "operationId": "review_corrections_api_admin_digests__issue_id__review_corrections_post",
+        "parameters": [
+          {
+            "name": "issue_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Issue Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewCorrections"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4249,6 +4296,61 @@
           "action"
         ],
         "title": "Review"
+      },
+      "ReviewCorrection": {
+        "properties": {
+          "claim": {
+            "type": "string",
+            "maxLength": 1500,
+            "minLength": 1,
+            "title": "Claim"
+          },
+          "replacement": {
+            "type": "string",
+            "maxLength": 2500,
+            "minLength": 1,
+            "title": "Replacement"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "claim",
+          "replacement"
+        ],
+        "title": "ReviewCorrection"
+      },
+      "ReviewCorrections": {
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Revision"
+          },
+          "review_id": {
+            "type": "string",
+            "maxLength": 36,
+            "minLength": 36,
+            "title": "Review Id"
+          },
+          "corrections": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewCorrection"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Corrections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "review_id",
+          "corrections"
+        ],
+        "title": "ReviewCorrections"
       },
       "RevisionInput": {
         "properties": {

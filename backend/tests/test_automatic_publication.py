@@ -249,6 +249,136 @@ def test_daily_repair_requires_matching_audit_and_fresh_check(published, monkeyp
         assert auto.digest_scope(db, obj, version)
 
 
+def test_weekly_correction_requires_reported_claim_and_new_independent_review(published, monkeypatch):
+    client, sessions, _, _, _ = published
+    issue, cid = ready_digest(published, monkeypatch, kind="weekly")
+    pass_digest(sessions, cid, monkeypatch)
+    claim = "结论仅适用于文中工况。"
+    changed = "仅在原文给出的测试条件下观察到该结果。"
+    route = f"/api/admin/digests/{issue['id']}/review-corrections"
+    with sessions() as db:
+        check = db.get(EditorialReviewTask, cid)
+        source = check.source_snapshot
+        ref = source["citations"][0]
+        finding = {
+            "severity": "warning",
+            "section": "insight",
+            "claim": claim,
+            "explanation": "需要说明样本范围",
+            "suggested_change": changed,
+            "evidence": [{key: ref[key] for key in ("document_version_id", "block_id", "quote")}],
+        }
+        check.result = dict(check.result, issues=[finding])
+        db.commit()
+        obj = db.get(DigestIssue, issue["id"])
+        revision = obj.revision
+        old_body = deepcopy(digests.latest_version(db, obj).content)
+        assert auto.publish_digests(db, now()) == []
+    payload = {
+        "review_id": cid,
+        "expected_revision": revision,
+        "corrections": [{"claim": claim, "replacement": changed}],
+    }
+    assert (
+        client.post(
+            route, json=dict(payload, corrections=[{"claim": "标题", "replacement": changed}])
+        ).status_code
+        == 422
+    )
+    assert client.post(route, json=dict(payload, review_id="0" * 36)).status_code == 409
+    with sessions() as db:
+        obj = db.get(DigestIssue, issue["id"])
+        obj.automatic_hold = True
+        db.commit()
+        assert client.post(route, json=dict(payload, expected_revision=obj.revision)).status_code == 409
+        obj.automatic_hold = False
+        db.commit()
+        payload["expected_revision"] = obj.revision
+    sign_in(client, "reader")
+    assert client.post(route, json=payload).status_code == 403
+    sign_in(client)
+    with sessions() as db:
+        postgres = db.bind.dialect.name == "postgresql"
+    if postgres:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        start = Barrier(2)
+
+        def submit():
+            start.wait(timeout=10)
+            return client.post(route, json=payload).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            statuses = list(pool.map(lambda _: submit(), range(2)))
+        assert sorted(statuses) == [200, 409]
+    else:
+        response = client.post(route, json=payload)
+        assert response.status_code == 200, response.text
+    assert client.post(route, json=payload).status_code == 409
+    with sessions() as db:
+        obj = db.get(DigestIssue, issue["id"])
+        version = digests.latest_version(db, obj)
+        expected = deepcopy(old_body)
+        block = expected["themes"][0]["insight"]["blocks"][0]
+        block["text"] = block["text"].replace(claim, changed)
+        assert version.number == 2 and version.content == expected
+        assert obj.status == "draft" and not obj.automatic_hold
+        audit = db.scalar(select(AuditEntry).where(AuditEntry.action == "digest.review_correction"))
+        assert audit.details["review_id"] == cid
+        assert audit.details["previous_content_hash"] == generation.prompt_hash(
+            generation.serialize(old_body)
+        )
+        assert audit.details["content_hash"] == generation.prompt_hash(generation.serialize(expected))
+        task = db.get(DigestTask, version.task_id)
+        frozen = task.source_snapshot
+        task.source_snapshot = {**frozen, "window_start": "changed"}
+        assert auto.digest_scope(db, obj, version)
+        task.source_snapshot = frozen
+        auto.enqueue_digests(db)
+        db.commit()
+        second = db.scalar(
+            select(EditorialReviewTask).where(
+                EditorialReviewTask.digest_id == obj.id, EditorialReviewTask.version == 2
+            )
+        )
+        assert second and second.id != cid and second.status == "queued"
+        second_id = second.id
+        assert auto.publish_digests(db, now()) == []
+    pass_digest(sessions, second_id, monkeypatch)
+    with sessions() as db:
+        assert auto.publish_digests(db, now()) == [issue["id"]]
+        db.commit()
+        assert auto.publish_digests(db, now()) == []
+        audit = db.scalar(select(AuditEntry).where(AuditEntry.action == "digest.publish"))
+        assert audit.details["review_mode"] == "automatic" and audit.details["review_task_id"] == second_id
+
+
+def test_weekly_table_correction_adds_only_matching_frozen_evidence(published, monkeypatch):
+    _, sessions, _, _, _ = published
+    issue, _ = ready_digest(published, monkeypatch, kind="weekly")
+    with sessions() as db:
+        obj = db.get(DigestIssue, issue["id"])
+        version = digests.latest_version(db, obj)
+        body = deepcopy(version.content)
+        source = deepcopy(db.get(DigestTask, version.task_id).source_snapshot)
+    refs = source["articles"][0]["sources"]
+    ref = dict(refs[0], id="frozen-extra", block_id="table-3")
+    refs.append(ref)
+    block = body["themes"][0]["insight"]["blocks"][0]
+    block.update(type="table", text="", headers=["实验结论"], rows=[["原值甲和原值乙"]])
+    issues = [{"section": "insight", "claim": claim, "evidence": [ref]} for claim in ("原值甲", "原值乙")]
+    changes = [
+        digests.ReviewCorrection(claim=i["claim"], replacement=i["claim"] + "的实测值") for i in issues
+    ]
+    result = digests.corrected_weekly_content(body, source, issues, changes)
+    edited = result["themes"][0]["insight"]["blocks"][0]
+    assert edited["rows"] == [["原值甲的实测值和原值乙的实测值"]]
+    assert edited["evidence_ids"] == [*block["evidence_ids"], "frozen-extra"]
+    assert result["themes"][0]["reading"] == body["themes"][0]["reading"]
+    assert block["rows"] == [["原值甲和原值乙"]]
+
+
 @pytest.mark.parametrize("kind", ["daily", "weekly"])
 def test_digest_generate_check_publish_and_no_duplicate_notification(published, monkeypatch, kind):
     client, sessions, _, aid, _ = published

@@ -1,5 +1,6 @@
 """Calendar periods, approved-version snapshots, and reviewed digest versions."""
 
+from copy import deepcopy
 import json
 import re
 from datetime import date, datetime, time, timedelta, timezone
@@ -121,6 +122,77 @@ class DigestOutput(StrictModel):
 class DigestEdit(StrictModel):
     expected_revision: int = Field(ge=1)
     content: DigestContent
+
+
+class ReviewCorrection(StrictModel):
+    claim: str = Field(min_length=1, max_length=1500)
+    replacement: str = Field(min_length=1, max_length=2500)
+
+
+class ReviewCorrections(StrictModel):
+    expected_revision: int = Field(ge=1)
+    review_id: str = Field(min_length=36, max_length=36)
+    corrections: list[ReviewCorrection] = Field(min_length=1, max_length=20)
+
+
+def correction_fields(theme, section):
+    if section not in {"reading", "insight"}:
+        return
+    content = theme[section]
+    yield content, "lead", None
+    for block in content["blocks"]:
+        yield block, "text", block
+        for cells in (block["items"], block["headers"], *block["rows"]):
+            for i in range(len(cells)):
+                yield cells, i, block
+
+
+def corrected_weekly_content(body, snapshot, issues, corrections):
+    claims = {i["claim"]: i for i in issues}
+    if (
+        len(claims) != len(issues)
+        or len(corrections) != len(claims)
+        or {c.claim for c in corrections} != claims.keys()
+    ):
+        raise GenerationFailure("invalid_correction", "请逐条提交本版本审核指出的全部原句")
+    result = deepcopy(body)
+    changes = {}
+    articles = {a["id"]: a for a in snapshot["articles"]}
+    for correction in corrections:
+        claim, replacement = correction.claim, correction.replacement.strip()
+        if not replacement or replacement == claim:
+            raise GenerationFailure("invalid_correction", "修订句须有实际修改")
+        finding = claims[claim]
+        hits = [
+            (theme, owner, key, block)
+            for theme in result["themes"]
+            for owner, key, block in correction_fields(theme, finding["section"])
+            if claim in owner[key]
+        ]
+        if len(hits) != 1 or hits[0][1][hits[0][2]].count(claim) != 1:
+            raise GenerationFailure("invalid_correction", "无法在审核指定的正文中唯一定位原句，请人工处理")
+        theme, owner, key, block = hits[0]
+        start = owner[key].index(claim)
+        changes.setdefault((id(owner), key), (owner, key, []))[2].append(
+            (start, start + len(claim), replacement)
+        )
+        if block is not None:
+            anchors = {(e["document_version_id"], e["block_id"]) for e in finding["evidence"]}
+            for article_id in theme["article_ids"]:
+                for ref in articles[article_id]["sources"]:
+                    if (ref["document_version_id"], ref["block_id"]) in anchors and ref["id"] not in block[
+                        "evidence_ids"
+                    ]:
+                        block["evidence_ids"].append(ref["id"])
+    for owner, key, patches in changes.values():
+        original = owner[key]
+        last = len(original)
+        for start, end, replacement in sorted(patches, reverse=True):
+            if end > last:
+                raise GenerationFailure("invalid_correction", "所选审核原句互相重叠，请人工处理")
+            owner[key] = owner[key][:start] + replacement + owner[key][end:]
+            last = start
+    return validate_content(result, snapshot)
 
 
 def eligible_day(day, kind, config):

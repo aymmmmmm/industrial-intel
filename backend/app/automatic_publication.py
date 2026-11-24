@@ -249,7 +249,7 @@ def digest_scope(db, issue, version):
     )
     if (issue.edition != "scheduled" and not catchup) or not task.automatic:
         return "手动生成的汇总保留人工发布"
-    if version.number != 1 and not audited_daily_repair(db, issue, version, task):
+    if version.number != 1 and not audited_repair(db, issue, version, task):
         return "汇总已修改或重新生成，留待人工审核"
     if task.status != "succeeded":
         return task.error or "生成尚未通过检查"
@@ -259,12 +259,15 @@ def digest_scope(db, issue, version):
     return ""
 
 
-def audited_daily_repair(db, issue, version, task):
-    if issue.kind != "daily" or issue.first_published_at:
+def audited_repair(db, issue, version, task):
+    if issue.kind not in {"daily", "weekly"} or issue.first_published_at:
         return False
     repair = db.scalar(
         select(AuditEntry)
-        .where(AuditEntry.action == "digest.repair", AuditEntry.target_id == issue.id)
+        .where(
+            AuditEntry.action == ("digest.review_correction" if issue.kind == "weekly" else "digest.repair"),
+            AuditEntry.target_id == issue.id,
+        )
         .order_by(AuditEntry.created_at.desc())
         .limit(1)
     )
@@ -278,6 +281,22 @@ def audited_daily_repair(db, issue, version, task):
     if not previous or previous.task_id != task.id:
         return False
     details = repair.details
+    if issue.kind == "weekly":
+        old_check = (
+            db.get(EditorialReviewTask, details.get("review_id")) if details.get("review_id") else None
+        )
+        if not (
+            old_check
+            and old_check.digest_id == issue.id
+            and old_check.version == previous.number
+            and old_check.status == "succeeded"
+            and task.source_hash == generation.prompt_hash(generation.serialize(task.source_snapshot))
+            and (old_check.result or {}).get("issues")
+            and details.get("previous_content_hash")
+            == generation.prompt_hash(generation.serialize(previous.content))
+            and details.get("review_hash") == generation.prompt_hash(generation.serialize(old_check.result))
+        ):
+            return False
     return (
         details.get("version") == version.number
         and details.get("previous_version") == version.number - 1
@@ -333,6 +352,12 @@ def verify_daily_cards(db, issue, version, task):
     return ""
 
 
+def reviewed_digest_snapshot(db, issue, version, check):
+    articles = check.source_snapshot.get("digest_sources", {}).get("articles", []) if check else []
+    legacy_weekly = bool(issue.kind == "weekly" and articles and "sources" in articles[0])
+    return digest_snapshot(db, issue, version, legacy_weekly=legacy_weekly)
+
+
 def digest_state(db, issue, version):
     scope = digest_scope(db, issue, version)
     check = (
@@ -351,13 +376,7 @@ def digest_state(db, issue, version):
             if task.prompt_version == digests.DAILY_CARDS_VERSION:
                 reason = verify_daily_cards(db, issue, version, task)
             else:
-                previous_articles = (
-                    check.source_snapshot.get("digest_sources", {}).get("articles", []) if check else []
-                )
-                legacy_weekly = bool(
-                    issue.kind == "weekly" and previous_articles and "sources" in previous_articles[0]
-                )
-                source = digest_snapshot(db, issue, version, legacy_weekly=legacy_weekly)
+                source = reviewed_digest_snapshot(db, issue, version, check)
                 reason = result_reason(db, check, source)
         except (GenerationFailure, ValidationError, KeyError, TypeError, ValueError) as exc:
             reason = str(exc) if isinstance(exc, GenerationFailure) else "来源或检查记录不完整，留待审核"

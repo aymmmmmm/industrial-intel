@@ -39,7 +39,11 @@
 
 ## 后台操作
 
-定时生成的首版通过检查后无需点击发布。“自动发布”区域显示排队、通过或未通过的具体原因，可暂停本期自动发布。修改正文会暂停本期自动发布。以下步骤用于手动生成或处理异常草稿：
+定时生成的首版通过检查后无需点击发布。“自动发布”区域显示排队、通过或未通过的具体原因，可暂停本期自动发布。常规编辑会暂停本期自动发布。
+
+尚未发布且未暂停的定时周报，如果独立审核点出了可定位的原句，管理员可通过修订接口逐句更正。接口保留原版本和来源，仅把同一主题中匹配审核意见的既有证据补到对应正文块。新版重新接受完整的独立审核，通过后由调度器发布。
+
+手动生成和处理异常草稿的步骤如下。
 
 1. 打开“日报与周报”，选择类型和截止日期，查看收录文章及排除原因。
 2. 生成待审核汇总。相同类型和时间窗重复提交返回原期次；无合格材料记录为空期次，不启动模型。
@@ -83,6 +87,7 @@
 | `PUT /api/admin/digests/{id}` | 用 expected_revision 和 content 保存新版本 |
 | `POST /api/admin/digests/{id}/regenerate` | 按原时间窗重新选取来源并生成 |
 | `POST /api/admin/digests/{id}/retry` | 用原固定输入手动重试 |
+| `POST /api/admin/digests/{id}/review-corrections` | 按本版审核编号、期次修订号及原句与替换句修订周报，等待重新审核 |
 | `POST /api/admin/digests/{id}/publish` | 校验修订号和 evidence_reviewed，固定发布版本 |
 | `POST /api/admin/digests/{id}/automatic-hold` | 暂停本期自动发布，携带 expected_revision |
 | `POST /api/admin/digests/{id}/withdraw` | 撤回汇总 |
