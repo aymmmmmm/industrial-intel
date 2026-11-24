@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
@@ -22,9 +22,14 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .config import PROJECT_ROOT, settings
 from .extraction import ImportFailure, canonical_url, download
+from .supplemental_figures import linked_manual_figures
+from .figure_candidates import captioned_zoom, decorative_element, raster_candidates
 
-FIGURE_REVISION = 6
-RASTER_SOURCE = 'img[src]:not([src=""]), img[data-src]:not([data-src=""]), img[nitro-lazy-src]:not([nitro-lazy-src=""])'
+FIGURE_REVISION = 8
+SEEQ_SCREENSHOT = re.compile(
+    r"https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/"
+    r"rev-[0-9a-f]+/www\.seeq\.com/wp-content/uploads/(Screenshot[-\w.]+\.(?:png|jpe?g|webp))"
+)
 VECTOR_SOURCE = 'object[type="image/svg+xml"][data]'
 MAX_IMAGES = 2
 MAX_BYTES = 1_500_000
@@ -200,22 +205,41 @@ def _html_figures(soup, url):
         return []
     rows = []
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    for img in scope.select('img, figure[id] object[type="image/svg+xml"][data]'):
-        if img.find_parent(["aside", "header", "footer", "nav"]):
-            continue
+    elements = [
+        tag for tag in scope.select('img, figure[id] object[type="image/svg+xml"][data]')
+        if not tag.find_parent(["aside", "header", "footer", "nav", "noscript", "template"])
+        and not decorative_element(tag)
+        and not tag.find_parent(attrs={"hidden": True}) and not tag.find_parent(attrs={"aria-hidden": "true"})
+    ]
+    raster, zoom_captions = {}, {}
+    for tag in elements:
+        if tag.name == "img":
+            candidates = raster_candidates(tag, url)
+            if zoom := captioned_zoom(tag, url):
+                asset, zoom_captions[id(tag)] = zoom
+                if asset not in candidates:
+                    candidates.append(asset)
+            raster[id(tag)] = candidates
+    for img in elements:
         fig = img.find_parent("figure")
+        raster_count = sum(bool(raster.get(id(tag))) for tag in fig.select("img")) if fig else 0
         adjacent = img.find_next_sibling()
         caption = fig.find("figcaption") if fig else (adjacent if adjacent and adjacent.name == "figcaption" else None)
+        caption = caption or zoom_captions.get(id(img))
         label = _caption_text(caption) if caption else _clean(img.get("alt"))
         if img.name == "object":
             # An external object must identify a numbered figure. Its source is handled separately.
-            if not fig or not fig.get("id") or not caption or not FIGURE.match(label) or fig.select_one(RASTER_SOURCE):
+            if not fig or not fig.get("id") or not caption or not FIGURE.match(label) or raster_count:
                 continue
-            src = img["data"]
+            try:
+                candidates = [canonical_url(urljoin(url, img["data"]))]
+            except (ImportFailure, ValueError):
+                continue
         else:
-            src = img.get("data-src") or img.get("nitro-lazy-src") or img.get("src") or ""
-            if not src and fig and fig.select_one(VECTOR_SOURCE):
+            candidates = raster[id(img)]
+            if not candidates and fig and fig.select_one(VECTOR_SOURCE):
                 continue
+        src = candidates[0] if candidates else ""
         if DECORATIVE.search(label + " " + src) or img.get("role") == "presentation":
             continue
         # Some CMS publish visible captions as a sibling paragraph in the image wrapper.
@@ -254,24 +278,22 @@ def _html_figures(soup, url):
             continue
         source_url = url + ("#" + quote(anchor, safe="") if anchor else "")
         scoped = fig.select_one('[rel~="license"][href]') if fig else None
-        img_url = ""
-        if src and not src.startswith("data:"):
-            try:
-                img_url = canonical_url(urljoin(url, src))
-            except ImportFailure:
-                continue
-        if any(row["asset"] == img_url and (img_url or row["source_url"] == source_url) for row in rows):
+        if any(row["asset"] == src and (src or row["source_url"] == source_url) for row in rows):
             continue
         rows.append(
             {
                 "score": score,
                 "caption": label,
                 "source_url": source_url,
-                "asset": img_url,
+                "asset": src,
+                "asset_candidates": candidates,
                 "figure_license": scoped.get("href") if scoped else None,
-                "ambiguous": bool(fig and len(fig.select(f"{RASTER_SOURCE}, {VECTOR_SOURCE}")) > 1),
+                "ambiguous": bool(fig and raster_count + len(fig.select(VECTOR_SOURCE)) > 1),
                 "vector": img.name == "object",
                 "context_only": bool(context_label),
+                "wp_image": next((name for name in img.get("class", []) if re.fullmatch(r"wp-image-\d+", name)), None),
+                "figure_caption": bool(fig and caption),
+                "dimensions": (str(img.get("width", "")), str(img.get("height", ""))),
             }
         )
     return sorted(rows, key=lambda row: row["score"], reverse=True)[:8]
@@ -291,13 +313,131 @@ def _arxiv_abstract(url, soup):
     return None
 
 
-def _fetch(url, origin, accepted, deadline, limit):
+def _fetch(url, origin, accepted, deadline, limit, *, exact=False):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ImportFailure("配图处理超时")
-    return download(url, origin=origin, accepted_media=accepted, max_bytes=limit, timeout=min(4, remaining))[
-        0
-    ]
+    raw, _, final_url = download(url, origin=origin, accepted_media=accepted, max_bytes=limit, timeout=min(4, remaining))
+    if exact and final_url != url:
+        declared = re.fullmatch(r"(https://assets\.new\.siemens\.com/siemens/assets/api/uuid:[0-9a-f-]{36})/([\w.-]+)", url)
+        if not declared or not re.fullmatch(re.escape(declared[1]) + r"/width:\d{1,5}/" + re.escape(declared[2]), final_url):
+            raise ImportFailure("原文或原图重定向到了其他地址")
+    return raw
+
+
+def _publisher_asset_id(row, url):
+    page, asset = urlsplit(row["source_url"]), urlsplit(url)
+    if (row["ambiguous"] or row["vector"] or THIRD_PARTY.search(row["caption"]) or page.scheme != "https"
+            or asset.scheme != "https" or asset.username or asset.password or asset.port or page.netloc == "arxiv.org"):
+        return None
+    path = asset.path
+    if page.netloc == "www.seeq.com" and (match := SEEQ_SCREENSHOT.fullmatch(url)):
+        if not (row["context_only"] and row["wp_image"]):
+            return None
+        path = match[1]
+    elif page.netloc in {"www.emqx.com", "emqx.com"} and asset.netloc == "assets.emqx.com":
+        if not re.fullmatch(r"/images/[a-zA-Z0-9_-]+\.(?:png|webp|jpe?g)", path, re.I):
+            return None
+    elif page.netloc == asset.netloc == "litmus.io" and path == "/_next/image":
+        target = parse_qs(asset.query).get("url", [])
+        if len(target) != 1 or not (match := re.fullmatch(r"https://images\.ctfassets\.net/7xdd0wzmxlfo/([\w-]+)/[\w-]+/([\w.-]+)", target[0])):
+            return None
+        path = "/".join(match.groups())
+    elif page.netloc == "press.siemens.com" and asset.netloc == "assets.new.siemens.com":
+        if not re.fullmatch(r"/siemens/assets/api/uuid:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/[\w.-]+\.(?:png|webp|jpe?g)", path, re.I):
+            return None
+    elif page.netloc != asset.netloc or not (row["wp_image"] or row["figure_caption"]) or not re.search(r"\.(?:png|webp|jpe?g)$", path, re.I):
+        return None
+    path = re.sub(r"/rev-[0-9a-f]{6,64}/", "/", path)
+    return asset.netloc, re.sub(r"-(?:\d+x\d+|scaled)(?=\.[^.]+$)", "", path)
+
+
+def _publisher_raster(url, dimensions, deadline):
+    raw = _fetch(url, urlsplit(url).netloc, RASTER_MEDIA, deadline, settings.import_max_bytes, exact=True)
+    try:
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
+            width, height = image.size
+            if width < 220 or height < 100 or width * height > 25_000_000 or getattr(image, "is_animated", False):
+                return False
+            if all(str(value).isdigit() and int(value) > 0 for value in dimensions):
+                expected_width, expected_height = map(int, dimensions)
+                if abs(width * expected_height / (height * expected_width) - 1) > 0.03:
+                    return False
+            image.load()
+            return True
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        return False
+
+
+def _asset_choices(row):
+    return {asset: identity for asset in row.get("asset_candidates", [row["asset"]])
+            if (identity := _publisher_asset_id(row, asset))}
+
+
+def _canonical_article_matches(soup, url):
+    try:
+        return all(canonical_url(urljoin(url, link["href"])) == url
+                   for link in soup.select('head link[rel~="canonical"][href]'))
+    except ValueError:
+        return False
+
+
+def _refresh_publisher_previews(rows, url, deadline, result, previous):
+    targets = [(row, set(choices.values())) for row in rows[:4] if (choices := _asset_choices(row))]
+    if not targets:
+        return
+    result["refresh_publisher_images"] = True
+    try:
+        raw = _fetch(url, urlsplit(url).netloc, HTML_MEDIA, deadline, settings.import_max_bytes, exact=True)
+        current = BeautifulSoup(raw, "html.parser")
+        if not _canonical_article_matches(current, url):
+            return
+        live_rows = _html_figures(current, url)
+    except ImportFailure as err:
+        if any(marker in str(err) for marker in ("HTTP 404", "HTTP 410", "重定向到了其他地址", "离开原文")):
+            return
+        result.update(retry=True, reason=str(err)[:160])
+        live_rows = None
+    verified = 0
+    last_error = None
+    for row, identities in targets:
+        row["preview"] = {}
+        prior = next((link.get("preview_url", "") for link in previous.get("links", [])
+                      if link["source_url"] == row["source_url"] and link["caption"] == row["caption"]), "")
+        if not prior or _publisher_asset_id(row, prior) not in identities:
+            prior = ""
+        if live_rows is None:
+            candidates = [prior]
+        else:
+            matches = [[asset for asset, ident in _asset_choices(live).items() if ident in identities]
+                       for live in live_rows if live["wp_image"] == row["wp_image"] and live["caption"] == row["caption"]
+                       and live["source_url"] == row["source_url"]]
+            matches = [assets for assets in matches if assets]
+            candidates = matches[0][:4] if len(matches) == 1 else []
+        for asset in candidates:
+            if not asset:
+                continue
+            try:
+                if not _publisher_raster(asset, row["dimensions"], deadline):
+                    continue
+                result.setdefault("preview_verified_at", {})[asset] = datetime.now(timezone.utc).isoformat()
+                verified += 1
+            except ImportFailure as err:
+                if any(marker in str(err) for marker in ("HTTP 404", "HTTP 410", "内容类型", "大小限制", "重定向到了其他地址", "离开原文", "保留地址")):
+                    continue
+                last_error = str(err)[:160]
+                if prior and prior not in candidates:
+                    candidates.append(prior)
+                stamp = previous.get("preview_verified_at", {}).get(asset) if asset == prior else None
+                if not stamp or datetime.fromisoformat(stamp) < datetime.now(timezone.utc) - timedelta(days=2):
+                    continue
+                result.setdefault("preview_verified_at", {})[asset] = stamp
+            row["preview"] = {"preview_url": asset, "preview_kind": "raster"}
+            break
+        if verified >= MAX_IMAGES:
+            break
+    if last_error and verified < MAX_IMAGES:
+        result.update(retry=True, reason=last_error)
 
 
 def _original_preview(row, arxiv_version=None):
@@ -318,13 +458,6 @@ def _original_preview(row, arxiv_version=None):
             return {"preview_url": row["asset"], "preview_kind": "svg"}
         if not name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
             return {}
-    elif page.netloc in {"www.emqx.com", "emqx.com"} and asset.netloc == "assets.emqx.com":
-        if not re.fullmatch(r"/images/[a-zA-Z0-9_-]+\.(?:png|webp|jpe?g)", asset.path, re.I):
-            return {}
-    elif page.netloc == asset.netloc == "litmus.io" and asset.path == "/_next/image":
-        target = parse_qs(asset.query).get("url", [])
-        if len(target) != 1 or not target[0].startswith("https://images.ctfassets.net/7xdd0wzmxlfo/"):
-            return {}
     else:
         return {}
     return {"preview_url": row["asset"], "preview_kind": "raster"}
@@ -339,8 +472,10 @@ def _remember(result, row, key=None, creator="", license_url=""):
         result["images"].append({**ref, "key": key, "attribution": creator, "license": license_url})
 
 
-def _html(raw, url, deadline, result):
+def _html(raw, url, deadline, result, previous=None):
     soup = BeautifulSoup(raw, "html.parser")
+    if supplemental := linked_manual_figures(soup, url):
+        result["supplemental_links"] = supplemental
     rows = _html_figures(soup, url)
     if not rows:
         return
@@ -348,6 +483,8 @@ def _html(raw, url, deadline, result):
     credit = _credits(soup)
     doc_license = soup.select_one('head link[rel~="license"][href]')
     rights = _license_url(doc_license["href"]) if doc_license else ""
+    if not (rights and credit) and origin != "arxiv.org" and _canonical_article_matches(soup, url):
+        _refresh_publisher_previews(rows, url, deadline, result, previous or {})
     abstract = _arxiv_abstract(url, soup)
     # arXiv includes the version's license outside the submitted article in its own infobox.
     notice = soup.select_one("#infobox > a#license-tr")
@@ -376,7 +513,7 @@ def _html(raw, url, deadline, result):
         if arxiv_version:
             anchor = urlsplit(row["source_url"]).fragment
             row["source_url"] = "https://arxiv.org/html/" + arxiv_version + ("#" + anchor if anchor else "")
-        row["preview"] = _original_preview(row, arxiv_version)
+        row.setdefault("preview", _original_preview(row, arxiv_version))
         _remember(result, row)
         license_url = _license_url(row["figure_license"]) if row["figure_license"] is not None else rights
         if (
@@ -604,6 +741,7 @@ def collect_document_images(version):
         raise ValueError("原文版本编号无效")
     deadline = time.monotonic() + 15
     result = {"revision": FIGURE_REVISION, "status": "empty", "images": [], "links": []}
+    previous = read_document_images(version.id)
     try:
         url = canonical_url(version.final_url)
         media = version.media_type
@@ -617,7 +755,7 @@ def collect_document_images(version):
         ):
             raise ValueError("原文不在允许的目录或大小超过限制")
         if media in HTML_MEDIA:
-            _html(path.read_bytes(), url, deadline, result)
+            _html(path.read_bytes(), url, deadline, result, previous)
         elif media == "application/pdf":
             _pdf(path, url, getattr(version, "title", ""), deadline, result)
     except (OSError, subprocess.SubprocessError, ElementTree.ParseError) as err:
@@ -626,14 +764,13 @@ def collect_document_images(version):
         result["reason"] = type(err).__name__
     retry = result.pop("retry", False)
     if retry:
-        previous = read_document_images(version.id)
         for row in previous["images"]:
             if len(result["images"]) < MAX_IMAGES:
                 _remember(result, row, row["key"], row["attribution"], row["license"])
         result["status"] = "retry"
     elif result["images"]:
         result["status"] = "ready"
-    elif result["links"]:
+    elif result["links"] or result.get("supplemental_links"):
         result["status"] = "references"
     result["checked_at"] = datetime.now(timezone.utc).isoformat()
     _atomic(_root() / "documents" / (version.id + ".json"), json.dumps(result, ensure_ascii=False).encode())

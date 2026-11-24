@@ -243,7 +243,7 @@ def figure_source_qr(article_id: str, version_id: str, key: str, db: Session = D
     _, version = published(db, article_id)
     if version_id not in document_ids_by_article(db, [version])[article_id]:
         raise HTTPException(404, "原图出处不存在")
-    png = source_qr(version_id, key)
+    png = source_qr(article_id, version_id, key)
     if png is None:
         raise HTTPException(404, "原图出处不存在")
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-cache"})

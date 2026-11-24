@@ -1,0 +1,16 @@
+[
+  {
+    "id": "seeq-capture-markup-tools",
+    "publisher_origins": ["https://www.seeq.com"],
+    "article_id": "edee8e65-5832-4d4f-8bce-3337762226dc",
+    "document_version_id": "d37d6a00-9040-4e81-8c8a-5c4e236e94d4",
+    "article_source_url": "https://www.seeq.com/resources/blog/building-decision-capital-one-screenshot-at-a-time/",
+    "caption": "Seeq 官方操作手册补充截图：Capture 界面标出了趋势图的标注工具、填写标题和说明的位置，以及通过邮件分享的入口。",
+    "source_url": "https://support.seeq.com/latest/cloud/capture#Creating-a-Capture",
+    "preview_url": "https://support.seeq.com/__attachments/a_98ef545ade8cb762fc45fe05494c5613d8c5f075914083bafbeb85b21e5193a3/image-20261027-144719.png?cb=1445a82f39ed0287c4eb78a5350a1360",
+    "preview_kind": "raster",
+    "verified_on": "2026-11-24",
+    "dimensions": [2560, 1271],
+    "sha256": "23f429bb90f02421a7a0ee770557756ad1f915d6a76b8806bc97c8389d3d290a"
+  }
+]

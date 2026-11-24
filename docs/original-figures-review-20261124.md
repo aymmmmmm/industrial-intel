@@ -1,6 +1,6 @@
 # 2026 年 11 月 24 日文章原图核对
 
-本次核对覆盖当时只有原图出处的 19 篇已发布文章。逐篇检查文章引用的原文、配图位置、图片文件和许可。1 篇的原图可以署名后放入正文，17 篇有可由读者点开的原站图，1 篇保留原文网页入口。这里记录来源核对结果。手机上的打开效果需以具体小程序版本的测试为准。
+本次核对覆盖当时只有原图出处的 19 篇已发布文章。逐篇检查文章引用的原文、配图位置、图片文件和许可。1 篇的原图可以署名后放入正文，其余 18 篇均有可由读者点开的原站图。这里记录来源核对结果。手机上的打开效果需以具体小程序版本的测试为准。
 
 ## 论文（13 篇）
 
@@ -33,6 +33,8 @@
 | [Litmus IT Hub：让边缘分析流程查询业务系统并处理返回结果](https://litmus.io/blog/IT-hub-processor-in-litmus-edge-analytics) | 网站条款限制公开分发，点开原站图。[站点条款](https://litmus.io/terms-of-use) | [IT Hub 示例脚本](https://litmus.io/_next/image?url=https%3A%2F%2Fimages.ctfassets.net%2F7xdd0wzmxlfo%2F5EHvCCQJUebKu5Pm14CZDC%2F2b5acd911adae17e95e1e74970b53e68%2FIT_Hub_Example_Script.png&w=3840&q=75) |
 | [Litmus Edge 集成 MaintainX：把设备数据送进维护工单](https://litmus.io/blog/litmus-edge-maintainx-integration) | 网站条款限制公开分发，点开原站图。[站点条款](https://litmus.io/terms-of-use) | [Edge 与 MaintainX 集成架构](https://litmus.io/_next/image?url=https%3A%2F%2Fimages.ctfassets.net%2F7xdd0wzmxlfo%2F2RJKvZP0yDTwpVAw469FNv%2F5cb7a792210dfc49eae6d83c0dab5235%2FLE-MaintainX_Arch.png&w=3840&q=75) |
 | [Device Agent 0.5.0 发布：从设备直连扩展到 IoT 平台、决策节点与企业部署](https://www.emqx.com/zh/blog/device-agent-0-5-0) | 正文署名 EMQX Team，未见单图转载授权，点开原站图。[站点条款](https://www.emqx.com/zh/policy/terms-of-use) | [IoT 平台集成](https://assets.emqx.com/images/7b9451da18a9476a2446f2d4ab0077b1.png?x-image-process=image%2Fresize%2Cw_1536%2Fformat%2Cwebp)、[Jev 决策节点](https://assets.emqx.com/images/1e328fcc2a2a2b4faa6acde245fd5b19.png?x-image-process=image%2Fresize%2Cw_1536%2Fformat%2Cwebp) |
-| [Seeq 介绍 Workbench 中的 Capture：把趋势观察背后的推理留在分析视图里](https://www.seeq.com/resources/blog/building-decision-capital-one-screenshot-at-a-time/) | 未见单图转载授权，原图直链复查失效，保留原文二维码。[站点条款](https://www.seeq.com/terms-of-use/) | [Capture 工作台截图所在文章](https://www.seeq.com/resources/blog/building-decision-capital-one-screenshot-at-a-time/)，在“Keep the context, compound the knowledge”一节介绍 Capture 的段落之后 |
+| [Seeq 介绍 Workbench 中的 Capture：把趋势观察背后的推理留在分析视图里](https://www.seeq.com/resources/blog/building-decision-capital-one-screenshot-at-a-time/) | 未见单图转载授权，点开原站图。[站点条款](https://www.seeq.com/terms-of-use/) | [Capture 界面：ANT-C101 的两段高振动与排气温度上升](https://cdn-ilfamnp.nitrocdn.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/rev-cb09478/www.seeq.com/wp-content/uploads/Screenshot-2026-11-10-at-1.19.45-PM-scaled.png)，位于“Keep the context, compound the knowledge”一节介绍 Capture 的段落之后 |
 
-Litmus 的 3 个图片链接返回 PNG，EMQ 的 4 个图片链接返回 WebP，均已解码核对。Seeq 原文归档能定位截图，原先的 CDN 图片返回 404，核对的同站图片地址返回 403。给读者保留 Seeq 文章入口，以正文段落定位截图。
+Litmus 的 3 个图片链接返回 PNG，EMQ 的 4 个图片链接返回 WebP，均已解码核对。Seeq 正文截图的实际地址在图片标签的 `nitro-lazy-src` 属性中，已打开核对：文件为 2560 × 1438 的 PNG，左侧趋势图标出了两段高振动和一段排气温度上升，右侧写有检查建议。
+
+Seeq 官方《Capture》操作手册另提供一张补充截图，展示创建 Capture 时如何标注趋势、填写标题和说明，以及通过邮件分享。它与博客截图分别注明出处。上面的 19 篇统计仅计原文图。[Seeq 官方操作手册](https://support.seeq.com/latest/cloud/capture)

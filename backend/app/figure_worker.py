@@ -32,13 +32,14 @@ def next_documents(limit):
         )
         pending, retries = [], []
         retry_before = (now() - timedelta(hours=6)).timestamp()
+        refresh_before = (now() - timedelta(days=1)).timestamp()
         for doc_id in doc_ids:
             manifest = read_document_images(doc_id)
             if manifest["status"] == "missing" or manifest.get("revision") != FIGURE_REVISION:
                 pending.append(doc_id)
-            elif manifest["status"] == "retry":
+            elif manifest["status"] == "retry" or manifest.get("refresh_publisher_images"):
                 stamp = datetime.fromisoformat(manifest["checked_at"].replace("Z", "+00:00")).timestamp()
-                if stamp <= retry_before:
+                if stamp <= (retry_before if manifest["status"] == "retry" else refresh_before):
                     retries.append((stamp, doc_id))
         selected = (pending + [doc_id for _, doc_id in sorted(retries)])[:limit]
         return [db.get(DocumentVersion, doc_id) for doc_id in selected]

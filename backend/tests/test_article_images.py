@@ -74,11 +74,30 @@ def test_html_stores_only_licensed_local_figure(archive, monkeypatch):
     ],
 )
 def test_html_references(archive, monkeypatch, license, asset, credit):
-    monkeypatch.setattr(media, "download", lambda *a, **kw: pytest.fail("unexpected download"))
+    page = "https://example.org/article"
+    image = "https://example.org/result.png"
     doc = HTML.format(license=f'<link rel="license" href="{license}">', asset=asset, credit=credit).encode()
+    calls = []
+
+    def fetch(url, **kwargs):
+        calls.append(url)
+        assert kwargs["origin"] == "example.org"
+        if url == page:
+            return doc, "text/html", page
+        assert url == image
+        return raster(), "image/png", image
+
+    monkeypatch.setattr(media, "download", fetch)
     result = media.collect_document_images(archive(doc))
     assert result["status"] == "references" and not result["images"]
-    assert result["links"][0]["source_url"] == "https://example.org/article#result"
+    ref = result["links"][0]
+    assert ref["source_url"] == page + "#result"
+    if asset == "/result.png" and not credit:
+        assert calls == [page, image]
+        assert ref["preview_url"] == image
+        assert not (media._root() / "files").exists()
+    else:
+        assert not calls and "preview_url" not in ref
 
 
 def test_redirect_origin_enforced_before_dns(monkeypatch):
