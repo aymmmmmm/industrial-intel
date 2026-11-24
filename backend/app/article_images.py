@@ -25,7 +25,7 @@ from .extraction import ImportFailure, canonical_url, download
 from .supplemental_figures import linked_manual_figures
 from .figure_candidates import captioned_zoom, decorative_element, raster_candidates
 
-FIGURE_REVISION = 8
+FIGURE_REVISION = 9
 SEEQ_SCREENSHOT = re.compile(
     r"https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/"
     r"rev-[0-9a-f]+/www\.seeq\.com/wp-content/uploads/(Screenshot[-\w.]+\.(?:png|jpe?g|webp))"
@@ -199,10 +199,46 @@ def _wordpress_screenshot_context(fig, src):
     return f"原文截图，位于“{excerpt}”段落之后"
 
 
+@lru_cache(maxsize=1)
+def _reviewed_originals():
+    path = PROJECT_ROOT / "skills" / "article-figures" / "reviewed-originals.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _reviewed_original(soup, url):
+    review = _reviewed_originals().get(url)
+    if not review or not soup.select_one('head link[rel~="canonical"][href]'):
+        return []
+    if not _canonical_article_matches(soup, url):
+        return []
+    approved = review["asset"]
+    if not any(tag.get("content") == approved for tag in soup.select('head meta[property="og:image"]')):
+        return []
+    for img in soup.select(review["selector"]):
+        if (decorative_element(img) or img.find_parent(["nav", "footer", "aside", "template", "noscript", "a"])
+                or img.find_parent(attrs={"hidden": True}) or img.find_parent(attrs={"aria-hidden": "true"})):
+            continue
+        for asset in raster_candidates(img, url):
+            if approved.startswith("https://www.seeq.com/wp-content/uploads/"):
+                asset = re.sub(
+                    r"^https://cdn-ilfamnp\.nitrocdn\.com/dYNyLkptyHOwReENgaawZGlaOYdhwjFJ/assets/images/optimized/rev-[0-9a-f]+/",
+                    "https://", asset,
+                )
+            if asset == approved:
+                return [{
+                    "caption": review["caption"], "source_url": url, "asset": approved,
+                    "figure_license": None, "ambiguous": False, "vector": False, "wp_image": None,
+                    "context_only": True, "dimensions": review["dimensions"], "reviewed_sha256": review["sha256"],
+                    "reviewed_rgba_sha256": review["rgba_sha256"],
+                }]
+    return []
+
+
 def _html_figures(soup, url):
+    reviewed = _reviewed_original(soup, url)
     scope = soup.select_one("article") or soup.select_one("main") or soup.select_one('[role="main"]')
     if not scope:
-        return []
+        return reviewed
     rows = []
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     elements = [
@@ -296,7 +332,9 @@ def _html_figures(soup, url):
                 "dimensions": (str(img.get("width", "")), str(img.get("height", ""))),
             }
         )
-    return sorted(rows, key=lambda row: row["score"], reverse=True)[:8]
+    assets = {row["asset"] for row in reviewed}
+    remaining = [row for row in rows if row["asset"] not in assets]
+    return (sorted(remaining, key=lambda row: row["score"], reverse=True) + reviewed)[:8]
 
 
 def _arxiv_abstract(url, soup):
@@ -326,6 +364,8 @@ def _fetch(url, origin, accepted, deadline, limit, *, exact=False):
 
 
 def _publisher_asset_id(row, url):
+    if row.get("reviewed_sha256"):
+        return ("reviewed", url) if url == row["asset"] else None
     page, asset = urlsplit(row["source_url"]), urlsplit(url)
     if (row["ambiguous"] or row["vector"] or THIRD_PARTY.search(row["caption"]) or page.scheme != "https"
             or asset.scheme != "https" or asset.username or asset.password or asset.port or page.netloc == "arxiv.org"):
@@ -352,14 +392,21 @@ def _publisher_asset_id(row, url):
     return asset.netloc, re.sub(r"-(?:\d+x\d+|scaled)(?=\.[^.]+$)", "", path)
 
 
-def _publisher_raster(url, dimensions, deadline):
+def _publisher_raster(url, dimensions, deadline, reviewed_sha256=None, reviewed_rgba_sha256=None):
     raw = _fetch(url, urlsplit(url).netloc, RASTER_MEDIA, deadline, settings.import_max_bytes, exact=True)
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
             width, height = image.size
             if width < 220 or height < 100 or width * height > 25_000_000 or getattr(image, "is_animated", False):
                 return False
-            if all(str(value).isdigit() and int(value) > 0 for value in dimensions):
+            if reviewed_sha256:
+                if image.size != tuple(dimensions):
+                    return False
+                if hashlib.sha256(raw).hexdigest() != reviewed_sha256:
+                    oriented = ImageOps.exif_transpose(image)
+                    return (oriented.size == tuple(dimensions)
+                            and hashlib.sha256(oriented.convert("RGBA").tobytes()).hexdigest() == reviewed_rgba_sha256)
+            elif all(str(value).isdigit() and int(value) > 0 for value in dimensions):
                 expected_width, expected_height = map(int, dimensions)
                 if abs(width * expected_height / (height * expected_width) - 1) > 0.03:
                     return False
@@ -406,8 +453,11 @@ def _refresh_publisher_previews(rows, url, deadline, result, previous):
                       if link["source_url"] == row["source_url"] and link["caption"] == row["caption"]), "")
         if not prior or _publisher_asset_id(row, prior) not in identities:
             prior = ""
+        prior_stamp = previous.get("preview_verified_at", {}).get(prior) if prior else None
+        if prior_stamp and datetime.fromisoformat(prior_stamp) < datetime.now(timezone.utc) - timedelta(days=2):
+            prior_stamp = None
         if live_rows is None:
-            candidates = [prior]
+            candidates = [prior] if not row.get("reviewed_sha256") or prior_stamp else []
         else:
             matches = [[asset for asset, ident in _asset_choices(live).items() if ident in identities]
                        for live in live_rows if live["wp_image"] == row["wp_image"] and live["caption"] == row["caption"]
@@ -418,9 +468,12 @@ def _refresh_publisher_previews(rows, url, deadline, result, previous):
             if not asset:
                 continue
             try:
-                if not _publisher_raster(asset, row["dimensions"], deadline):
+                if not _publisher_raster(asset, row["dimensions"], deadline,
+                                         row.get("reviewed_sha256"), row.get("reviewed_rgba_sha256")):
                     continue
-                result.setdefault("preview_verified_at", {})[asset] = datetime.now(timezone.utc).isoformat()
+                checked = (prior_stamp if live_rows is None and row.get("reviewed_sha256")
+                           else datetime.now(timezone.utc).isoformat())
+                result.setdefault("preview_verified_at", {})[asset] = checked
                 verified += 1
             except ImportFailure as err:
                 if any(marker in str(err) for marker in ("HTTP 404", "HTTP 410", "内容类型", "大小限制", "重定向到了其他地址", "离开原文", "保留地址")):
@@ -428,10 +481,9 @@ def _refresh_publisher_previews(rows, url, deadline, result, previous):
                 last_error = str(err)[:160]
                 if prior and prior not in candidates:
                     candidates.append(prior)
-                stamp = previous.get("preview_verified_at", {}).get(asset) if asset == prior else None
-                if not stamp or datetime.fromisoformat(stamp) < datetime.now(timezone.utc) - timedelta(days=2):
+                if asset != prior or not prior_stamp:
                     continue
-                result.setdefault("preview_verified_at", {})[asset] = stamp
+                result.setdefault("preview_verified_at", {})[asset] = prior_stamp
             row["preview"] = {"preview_url": asset, "preview_kind": "raster"}
             break
         if verified >= MAX_IMAGES:
@@ -483,8 +535,9 @@ def _html(raw, url, deadline, result, previous=None):
     credit = _credits(soup)
     doc_license = soup.select_one('head link[rel~="license"][href]')
     rights = _license_url(doc_license["href"]) if doc_license else ""
-    if not (rights and credit) and origin != "arxiv.org" and _canonical_article_matches(soup, url):
-        _refresh_publisher_previews(rows, url, deadline, result, previous or {})
+    if origin != "arxiv.org" and _canonical_article_matches(soup, url):
+        targets = [row for row in rows if row.get("reviewed_sha256")] if rights and credit else rows
+        _refresh_publisher_previews(targets, url, deadline, result, previous or {})
     abstract = _arxiv_abstract(url, soup)
     # arXiv includes the version's license outside the submitted article in its own infobox.
     notice = soup.select_one("#infobox > a#license-tr")

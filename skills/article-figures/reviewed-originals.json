@@ -1,0 +1,18 @@
+{
+  "https://www.seeq.com/resources/blog/how-mining-and-metals-companies-can-optimize-critical-minerals-operations/": {
+    "selector": ".post-featured-image img.wp-post-image",
+    "asset": "https://www.seeq.com/wp-content/uploads/61e5c1dc-3d6e-4738-98f7-5d062286b1d7-1024x683.jpg",
+    "sha256": "3742e6829446bdbd036932d996f42fd4d8f0861a740b00f777165bc8a8c5afde",
+    "rgba_sha256": "99d503ea040fd9c67f6e1acbf51fe4dab08119f0284451cc2c5a39b1af5ac9f9",
+    "dimensions": [1024, 683],
+    "caption": "Seeq 矿业文章题图：夜间照明下的输送带和矿物处理设备，作为矿业生产场景示意。"
+  },
+  "https://www.amesa.com/articles/amesa-launches-autonomystack-to-bring-trusted-ai-autonomy-to-critical-industrial-operations-and-supply-chains": {
+    "selector": "[data-framer-name='Founder Story'] img",
+    "asset": "https://framerusercontent.com/images/sPxUSimd4YleZ00kkAZljYEHs.png?width=1500&height=1000",
+    "sha256": "e1aa455057aa02e783008b8e05bdf2cc68baf1b920d0af71263d71222eeb41e6",
+    "rgba_sha256": "70a53fd03126931d738f6febb16cf97f40b3ac5caea188f9ab25dc228417c610",
+    "dimensions": [1500, 1000],
+    "caption": "AMESA 发布文章题图：人物讲解与工作流编辑界面的组合画面，用于说明工业智能体编排。"
+  }
+}

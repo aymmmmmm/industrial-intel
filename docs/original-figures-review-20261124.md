@@ -38,3 +38,17 @@
 Litmus 的 3 个图片链接返回 PNG，EMQ 的 4 个图片链接返回 WebP，均已解码核对。Seeq 正文截图的实际地址在图片标签的 `nitro-lazy-src` 属性中，已打开核对：文件为 2560 × 1438 的 PNG，左侧趋势图标出了两段高振动和一段排气温度上升，右侧写有检查建议。
 
 Seeq 官方《Capture》操作手册另提供一张补充截图，展示创建 Capture 时如何标注趋势、填写标题和说明，以及通过邮件分享。它与博客截图分别注明出处。上面的 19 篇统计仅计原文图。[Seeq 官方操作手册](https://support.seeq.com/latest/cloud/capture)
+
+## 其余七篇已发布文章
+
+这七篇在复核前都没有可打开的配图。逐篇检查所引原文、发布方的配图文件，以及能说明相同功能的官方资料。表中原图和补充图均指向原站文件，供读者在文章内点「查看原图」。
+
+| 文章 | 原文核对 | 补图与出处 |
+| --- | --- | --- |
+| [Seeq 与 Amazon Quick 能源集成](https://www.seeq.com/resources/blog/making-industrial-intelligence-more-accessible-seeq-and-aws-expand-the-possibilities-of-amazon-quick-for-energy-organizations/) | 题图只有双方标识，正文没有产品截图。 | [AWS 教程第 6 步、图 15](https://aws.amazon.com/blogs/machine-learning/bring-structured-and-unstructured-data-together-with-amazon-quick/#step-6-query-across-structured-and-unstructured-data)展示一次回答如何引用数据表和报告。图注明确教程使用销售数据。现有资料未展示 Seeq 能源集成的实际界面。 |
+| [Litmus 工业安全响应](https://litmus.io/blog/industrial-security-visibility-response-speed) | 题图是盾牌和锁的宣传插画，正文没有补丁交付界面。 | [Litmus Edge Manager 操作手册第 4 步](https://docs.litmus.io/edgemanager/lem-user-guide/deploy-applications/manage-software-updates/add-new-software-update-tasks#step-4-review-software-task-details)展示下发升级任务前要核对的文件、设备和安装时间。图中是示例任务。 |
+| [西门子与 NVIDIA 工业 AI](https://press.siemens.com/global/en/pressrelease/siemens-and-nvidia-are-advancing-industrial-ai) | 新闻正文没有技术图，随稿提供的五页 PDF 也未发现技术配图。 | [NVIDIA 官方技术说明图 1](https://developer.nvidia.com/blog/how-nvidia-factory-operations-blueprint-coordinates-ai-agents-to-investigate-production-issues/)展示 FOX 参考架构中管理智能体与 MES、ERP 和车间设备的连接。图注保留对规划功能的说明。 |
+| [AMESA 发布 AutonomyStack](https://www.amesa.com/articles/amesa-launches-autonomystack-to-bring-trusted-ai-autonomy-to-critical-industrial-operations-and-supply-chains) | 原文题图漏采。网页没有标准正文标签，题图中可见 Material Fusion 的节点和连线。推荐文章另有配图。 | 补回[发布稿题图](https://framerusercontent.com/images/sPxUSimd4YleZ00kkAZljYEHs.png?width=1500&height=1000)。图注说明这是人物讲解与编排界面的组合画面。 |
+| [QS-TCN 多变量时序排序](https://arxiv.org/html/2611.07746v2) | v2 全文、27 页 PDF 和作者源文件中共有 11 张表，插图为零。HTML 使用 figure 标签排版表格。 | 保留文字；数据集、排序实验和不同随机种子的结果请按[论文原表](https://arxiv.org/pdf/2611.07746v2)核对。 |
+| [Seeq 关键矿物运营优化](https://www.seeq.com/resources/blog/how-mining-and-metals-companies-can-optimize-critical-minerals-operations/) | 原站题图漏采。题图显示输送带及处理设备，正文中没有软件截图。 | 补回[矿业场景原图](https://www.seeq.com/wp-content/uploads/61e5c1dc-3d6e-4738-98f7-5d062286b1d7-1024x683.jpg)，另附 [Seeq 官方技术说明图 3](https://www.seeq.com/resources/blog/advanced-analytics-for-process-control-engineers/)，可以看到七个浮选液位信号间的方向关系。 |
+| [中控技术贝斯美项目](https://www.supcon.com/news/1224.html) | 项目新闻的正文区域没有图片。网页中的横幅、社交账号和页脚图均位于正文之外。 | [中控 AOP 官方产品说明](https://www.supcon.com/exploring/qiyezhinengyunxingxinjiagou)的 TPT「优化控制」图展示乙烯收率优化示例，图注区分该示例与贝斯美项目现场。 |
