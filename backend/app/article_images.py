@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from .config import PROJECT_ROOT, settings
 from .extraction import ImportFailure, canonical_url, download
 
-FIGURE_REVISION = 2
+FIGURE_REVISION = 3
 MAX_IMAGES = 2
 MAX_BYTES = 1_500_000
 RASTER_MEDIA = frozenset({"image/png", "image/jpeg", "image/webp"})
@@ -88,7 +88,7 @@ def _store(raw):
     try:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG", "WEBP")) as image:
             w, h = image.size
-            if w < 220 or h < 100 or max(w / h, h / w) > 7 or w * h > 20_000_000 or image.is_animated:
+            if w < 220 or h < 100 or max(w / h, h / w) > 7 or w * h > 20_000_000 or getattr(image, "is_animated", False):
                 return None
             image.thumbnail((2000, 2000))
             image = ImageOps.exif_transpose(image)
@@ -172,20 +172,46 @@ def _caption_text(tag):
     return re.sub(r"\s+([,:;.)])", r"\1", _clean(tag.get_text(" ", strip=True)))
 
 
+def _wordpress_screenshot_context(fig, src):
+    if not fig or "wp-block-image" not in (fig.get("class") or []):
+        return ""
+    body = fig.find_parent(class_=["post-body", "entry-content", "wp-block-post-content"])
+    filename = src.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1]
+    if not body or not re.fullmatch(r"screen[-_ ]?shot(?:[-_. ].*)?\.(?:png|jpe?g|webp)", filename, re.I):
+        return ""
+    previous = fig.find_previous_sibling()
+    if not previous or previous.name != "p":
+        return ""
+    context = _clean(previous.get_text(" ", strip=True))
+    if not re.search(r"\b(?:workbench|dashboard|interface|toolbar|menu|chart|workflow)\b|工作台|界面|图表", context, re.I):
+        return ""
+    opening = re.split(r"(?<=[.!?。！？])\s*|[；;]", context, maxsplit=1)[0]
+    if not opening:
+        return ""
+    excerpt = opening if len(opening) <= 100 else opening[:99].rstrip() + "…"
+    return f"原文截图，位于“{excerpt}”段落之后"
+
+
 def _html_figures(soup, url):
     scope = soup.select_one("article") or soup.select_one("main") or soup.select_one('[role="main"]')
     if not scope:
         return []
     rows = []
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    for img in scope.select("img"):
+    for img in scope.select('img, figure[id] object[type="image/svg+xml"][data]'):
         if img.find_parent(["aside", "header", "footer", "nav"]):
             continue
         fig = img.find_parent("figure")
         adjacent = img.find_next_sibling()
         caption = fig.find("figcaption") if fig else (adjacent if adjacent and adjacent.name == "figcaption" else None)
         label = _caption_text(caption) if caption else _clean(img.get("alt"))
-        src = img.get("data-src") or img.get("nitro-lazy-src") or img.get("src") or ""
+        if img.name == "object":
+            # Only use the numbered figure caption and its page anchor. Never open an embedded SVG.
+            if not fig or not fig.get("id") or not caption or not FIGURE.match(label) or fig.find("img"):
+                continue
+            src = ""
+        else:
+            src = img.get("data-src") or img.get("nitro-lazy-src") or img.get("src") or ""
         if DECORATIVE.search(label + " " + src) or img.get("role") == "presentation":
             continue
         # Some CMS publish visible captions as a sibling paragraph in the image wrapper.
@@ -197,7 +223,10 @@ def _html_figures(soup, url):
                 r"(?:image|figure|img|photo|图片)(?:[ _.-]?\d+)?(?:\.(?:png|jpe?g|webp))?", label, re.I
             )
         )
-        if not caption and not visible_caption and placeholder:
+        context_label = _wordpress_screenshot_context(fig, src) if placeholder and not caption else ""
+        if context_label:
+            label = context_label
+        elif not caption and not visible_caption and placeholder:
             heading = img.find_previous(["h2", "h3", "h4"])
             if not (heading and scope in heading.parents and img.find_parent(["p", "figure"]) and src):
                 continue
@@ -237,6 +266,7 @@ def _html_figures(soup, url):
                 "asset": img_url,
                 "figure_license": scoped.get("href") if scoped else None,
                 "ambiguous": bool(fig and len(fig.select("img")) > 1),
+                "context_only": bool(context_label),
             }
         )
     return sorted(rows, key=lambda row: row["score"], reverse=True)[:8]
@@ -301,6 +331,7 @@ def _html(raw, url, deadline, result):
         license_url = _license_url(row["figure_license"]) if row["figure_license"] is not None else rights
         if (
             not license_url
+            or row.get("context_only")
             or not credit
             or row["ambiguous"]
             or THIRD_PARTY.search(row["caption"])
@@ -459,6 +490,21 @@ def _pdf_image(page, caption_box):
     return _store(base64.b64decode(match[1], validate=True))
 
 
+def _publisher_pdf_figures(pages, url, deadline, result):
+    from . import mdpi_figures
+
+    metadata_url = mdpi_figures.metadata_url(url)
+    if not metadata_url:
+        return []
+    try:
+        raw = _fetch(metadata_url, "mdpi-res.com", frozenset({"application/xml", "text/xml"}), deadline, 2_000_000)
+    except ImportFailure as err:
+        if not any(reason in str(err) for reason in ("HTTP 404", "HTTP 403", "内容类型", "大小限制")):
+            result.update(retry=True, reason=str(err)[:160])
+        return []
+    return mdpi_figures.match(raw, pages, _license_url)
+
+
 def _pdf(path, url, title, deadline, result):
     pages = _pdf_pages(path, 1, settings.import_max_pages, images=False, deadline=deadline)
     if not pages:
@@ -470,9 +516,14 @@ def _pdf(path, url, title, deadline, result):
         for box, label in _captions(page):
             score = _rank(label, title)
             if score >= 0:
-                candidates.append((score, number, box, label))
+                candidates.append((score, number, box, label, rights, author))
+    if not candidates:
+        for number, box, label, license_url, credit in _publisher_pdf_figures(pages, url, deadline, result):
+            score = _rank(label, title)
+            if score >= 0:
+                candidates.append((score, number, box, label, license_url, credit))
     rendered = {}
-    for _, number, box, label in sorted(candidates, key=lambda row: row[0], reverse=True):
+    for _, number, box, label, rights, author in sorted(candidates, key=lambda row: row[0], reverse=True):
         row = {"caption": label, "source_url": f"{url}#page={number}"}
         _remember(result, row)
         if not author or not rights or THIRD_PARTY.search(label):

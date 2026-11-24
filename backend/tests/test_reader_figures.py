@@ -3,13 +3,14 @@ from datetime import timedelta
 from app import figure_worker, reader, reader_figures
 from app.models import now
 from conftest import full_content, sign_in
+from test_diagrams import graph
 
 
 def test_published_figure_lifecycle(parsed, monkeypatch, tmp_path):
     client, sessions, _, doc, evidence = parsed
-    article = client.post(
-        "/api/admin/articles", json={"event_key": "picture", "content": full_content(evidence["id"])}
-    ).json()
+    content = full_content(evidence["id"])
+    content["reading"]["diagram"] = graph(evidence["id"])
+    article = client.post("/api/admin/articles", json={"event_key": "picture", "content": content}).json()
     doc_id = doc["id"]
     key = "figure-1.png"
     png = tmp_path / key
@@ -52,7 +53,9 @@ def test_published_figure_lifecycle(parsed, monkeypatch, tmp_path):
     body = client.get(base).json()
     assert body["version"] == published["version"] and body["content"] == published["content"]
     assert body["images"][0]["url"] == url
-    assert client.get("/api/reader/articles").json()["items"][0]["images"] == body["images"]
+    card = client.get("/api/reader/articles").json()["items"][0]
+    assert card["images"] == body["images"]
+    assert card["diagram_preview"] == {"from": "数据", "to": "计算", "label": "传入"}
     assert client.get(url).headers["content-type"] == "image/png"
     assert client.get(url).content == png.read_bytes()
     assert client.get(f"{base}/images/unrelated/{key}").status_code == 404

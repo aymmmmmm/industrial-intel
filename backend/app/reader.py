@@ -189,7 +189,7 @@ def articles(
     for article, version, state in page:
         item = card(article, version, state)
         item["images"] = reader_figures(article.id, doc_ids[article.id])["images"][:1]
-        item["diagram_preview"] = None if item["images"] else diagram_preview(version.content)
+        item["diagram_preview"] = diagram_preview(version.content)
         items.append(item)
     return {"items": items, "total": len(rows)}
 

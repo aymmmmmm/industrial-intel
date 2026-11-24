@@ -10,6 +10,7 @@ from .codex_provider import GenerationFailure
 from .config import settings
 from .content import audit
 from .db import get_db
+from .reader import diagram_preview
 from .reader_figures import reader_figures
 from .models import Article, DigestIssue, DigestSchedule, DigestTask, Member, now
 from .schemas import PublishInput, RevisionInput
@@ -268,17 +269,14 @@ def member_detail(
             )
         ).all()
     )
-    result["sources"] = [
-        {
-            **source,
-            **reader_figures(
-                source["id"], dict.fromkeys(e["document_version_id"] for e in source["sources"])
-            ),
-        }
-        if current.get(source["id"]) == source["version"]
-        else source
-        for source in sources
-    ]
+    cards = []
+    for source in sources:
+        card = {**source, "diagram_preview": diagram_preview(source["content"])}
+        if current.get(source["id"]) == source["version"]:
+            doc_ids = dict.fromkeys(e["document_version_id"] for e in source["sources"])
+            card.update(reader_figures(source["id"], doc_ids))
+        cards.append(card)
+    result["sources"] = cards
     return result
 
 

@@ -602,7 +602,15 @@ def test_published_digest_enqueues_once_and_preserves_report_link(published, mon
 
 
 def test_guest_digest_visibility_matches_published_version(published, monkeypatch):
-    client = published[0]
+    from test_diagrams import graph
+
+    client, sessions, _, article_id, _ = published
+    with sessions() as db:
+        version = db.scalar(select(ArticleVersion).where(ArticleVersion.article_id == article_id))
+        body = deepcopy(version.content)
+        body["reading"]["diagram"] = graph(body["reading"]["blocks"][0]["evidence_ids"][0])
+        version.content = body
+        db.commit()
     issue = create(published)
     execute(published, issue, monkeypatch)
     route = "/api/admin/digests/" + issue["id"]
@@ -617,7 +625,8 @@ def test_guest_digest_visibility_matches_published_version(published, monkeypatc
     assert response.status_code == 200
     client.post("/api/auth/logout")
     assert client.get("/api/digests?compact=true").json()["items"][0]["id"] == issue["id"]
-    assert client.get("/api/digests/" + issue["id"]).json()["sources"]
+    source = client.get("/api/digests/" + issue["id"]).json()["sources"][0]
+    assert source["diagram_preview"] == {"from": "数据", "to": "计算", "label": "传入"}
     assert (
         client.post(route + "/withdraw", json={"expected_revision": response.json()["revision"]}).status_code
         == 401
