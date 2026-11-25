@@ -1,9 +1,9 @@
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
 
-from app import automatic_publication as auto, digests
+from app import automatic_publication as auto, digests, generation
 from app.models import (
     Article,
     ArticleVersion,
@@ -60,6 +60,52 @@ def test_published_cards_need_no_model_and_repeated_ticks_are_idempotent(publish
         entry = db.scalar(select(AuditEntry).where(AuditEntry.action == "digest.publish"))
         assert entry.details["assembly_task_id"] == task.id and entry.details["review_mode"] == "automatic"
         assert entry.details["source_hash"] == task.source_hash and "review_task_id" not in entry.details
+
+
+@pytest.mark.parametrize(
+    "change,field",
+    [
+        ("equivalent", None),
+        ("one_second", "window_start"),
+        ("one_second", "window_end"),
+        ("naive", "window_start"),
+        ("malformed", "window_end"),
+        ("non_string", "window_end"),
+    ],
+)
+def test_daily_window_verification_after_database_reload(published, change, field):
+    _, sessions, ids, _, day = published
+    with sessions() as db:
+        enable(db, now() - timedelta(days=8))
+        issue, task = make_daily(db, ids, day, interim=True)
+        # 历史补刊以北京时间保存窗口，数据库在新会话中返回 UTC。
+        frozen = {
+            **task.source_snapshot,
+            "window_start": issue.window_start.astimezone(digests.TZ).isoformat(),
+            "window_end": issue.window_end.astimezone(digests.TZ).isoformat(),
+        }
+        if field:
+            original = getattr(issue, field)
+            frozen[field] = {
+                "one_second": (original + timedelta(seconds=1)).isoformat(),
+                "naive": original.replace(tzinfo=None).isoformat(),
+                "malformed": "invalid-timestamp",
+                "non_string": 12,
+            }[change]
+        task.source_snapshot = frozen
+        task.source_hash = generation.prompt_hash(generation.serialize(frozen))
+        iid, tid = issue.id, task.id
+        db.commit()
+    with sessions() as db:
+        issue = db.get(DigestIssue, iid)
+        assert issue.window_start.tzinfo == timezone.utc
+        assert db.get(DigestTask, tid).source_snapshot == frozen
+        state = auto.digest_state(db, issue, digests.latest_version(db, issue))
+        if change == "equivalent":
+            assert state["ready"] and auto.publish_digests(db, now()) == [iid]
+        else:
+            assert not state["ready"] and auto.publish_digests(db, now()) == []
+            assert issue.status == "draft"
 
 
 @pytest.mark.parametrize("change", ["withdrawn", "new_version", "edited", "metadata", "held"])

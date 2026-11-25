@@ -1,5 +1,6 @@
 """Fail-closed, version-bound eligibility for automatic publication."""
 
+from datetime import datetime
 from types import SimpleNamespace
 
 from fastapi.encoders import jsonable_encoder
@@ -306,6 +307,16 @@ def audited_repair(db, issue, version, task):
     )
 
 
+def same_window_boundary(frozen_value, boundary):
+    if not isinstance(frozen_value, str):
+        return False
+    try:
+        frozen_at = datetime.fromisoformat(frozen_value)
+    except ValueError:
+        return False
+    return frozen_at.tzinfo is not None and frozen_at == utc(boundary)
+
+
 def verify_daily_cards(db, issue, version, task):
     frozen = task.source_snapshot
     if not (
@@ -317,8 +328,8 @@ def verify_daily_cards(db, issue, version, task):
         and version.number == 1
         and frozen["kind"] == issue.kind
         and frozen["edition"] == issue.edition
-        and utc(issue.window_start).isoformat() == frozen["window_start"]
-        and utc(issue.window_end).isoformat() == frozen["window_end"]
+        and same_window_boundary(frozen.get("window_start"), issue.window_start)
+        and same_window_boundary(frozen.get("window_end"), issue.window_end)
         and generation.prompt_hash(generation.serialize(frozen)) == task.source_hash
     ):
         return "汇总期次、版本或冻结来源不一致，留待审核"
