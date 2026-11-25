@@ -1,6 +1,6 @@
 """Repair checked draft problems through bounded revisions and a fresh source review."""
 
-from datetime import date
+from datetime import date, time
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -118,12 +118,23 @@ def recover_articles(db):
     candidates.sort(
         key=lambda row: (
             row[2].result["relevance"] != "direct",
+            len(row[2].result["issues"]),
             row[0].category == "timeseries",
             row[3],
             row[0].id,
         )
     )
-    for article, version, check, _ in candidates[: max(0, 3 - used)]:
+    for article, version, check, _ in candidates:
+        if used >= 3:
+            break
+        # 07:00 前首个名额可以处理积压，其余留给当天新建且审核为直接相关的草稿。
+        # 07:00 起全量开放，给 08:00 自动发布前的修订和复核留出时间。
+        if (
+            used
+            and local.time() < time(7)
+            and (article.created_at < day_start or check.result["relevance"] != "direct")
+        ):
+            continue
         member = db.get(Member, check.requested_by)
         if not member or not member.active or member.role != "admin":
             continue
@@ -169,6 +180,7 @@ def recover_articles(db):
             {"task_id": task.id, "review_task_id": check.id, "base_revision": article.revision},
         )
         db.flush()
+        used += 1
     for entry in db.scalars(select(AuditEntry).where(AuditEntry.action == "article.repair_requested")):
         task = db.get(GenerationTask, entry.details["task_id"])
         if task and task.status == "queued":

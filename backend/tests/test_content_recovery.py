@@ -1,6 +1,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import select
 from app import content, content_recovery as recovery, digest_worker, digests, automatic_publication as auto
 from app.models import (
@@ -151,3 +152,52 @@ def test_daily_repair_budget_is_three_and_repeated_tick_is_idempotent(parsed, mo
         tasks = list(db.scalars(select(GenerationTask)))
         assert len(tasks) == 3
         assert len(db.info["repair_dispatch"]) == 3
+
+
+@pytest.mark.parametrize("two_new_drafts", [False, True])
+def test_morning_repair_slots_wait_for_new_drafts_then_release(parsed, monkeypatch, two_new_drafts):
+    client, sessions, evidence = setup(parsed)
+    midnight = AT.replace(hour=0)
+    clock = midnight
+    monkeypatch.setattr(recovery, "now", lambda: clock)
+    with sessions() as db:
+        enable(db, midnight - timedelta(days=2))
+
+        def checked_draft(slug, created, relevance="direct", issues=1):
+            aid = create(client, evidence, slug, approve=False)["id"]
+            db.get(Article, aid).created_at = created
+            check = pass_article(db, aid)
+            check.result = dict(check.result, relevance=relevance, issues=[{"explanation": slug}] * issues)
+            db.commit()
+            return aid
+
+        def requested():
+            recovery.recover_articles(db)
+            db.commit()
+            return set(
+                db.scalars(
+                    select(AuditEntry.target_id).where(AuditEntry.action == "article.repair_requested")
+                )
+            )
+
+        yesterday = midnight - timedelta(hours=2)
+        first = checked_draft("old-one-issue", yesterday)
+        second = checked_draft("old-two-issues", yesterday, issues=2)
+        checked_draft("old-three-issues", yesterday, issues=3)
+        assert requested() == {first}
+        assert requested() == {first}
+
+        clock = midnight + timedelta(minutes=15)
+        checked_draft("new-adjacent", clock, relevance="adjacent")
+        assert requested() == {first}
+        today = checked_draft("new-direct", clock)
+        before_release = {first, today}
+        if two_new_drafts:
+            before_release.add(checked_draft("second-new-direct", clock, issues=2))
+        assert requested() == before_release
+        clock = midnight.replace(hour=6, minute=59)
+        assert requested() == before_release
+        clock = midnight.replace(hour=7)
+        after_release = before_release if two_new_drafts else before_release | {second}
+        assert requested() == after_release
+        assert requested() == after_release
