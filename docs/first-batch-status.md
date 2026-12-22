@@ -9,8 +9,8 @@
 | 内容 | 当前结果 | 主要文件 |
 | --- | --- | --- |
 | 独立工程 | 后端、后台、配置、部署、文档和小程序预留目录；独立 Git 仓库 | 根目录 `Makefile`、依赖锁定文件 |
-| 数据与迁移 | 成员、会话、来源、原文版本、任务、证据、事件、文章版本和操作记录 | `backend/app/models.py`、`backend/migrations/versions/`、`docs/schema.sql` |
-| 内容接口 | 受保护的导入、解析查询、证据、文章编辑、发布、撤回和成员阅读接口 | `backend/app/main.py`、`docs/openapi.json`、`docs/api.md` |
+| 数据与迁移 | 成员、会话、来源、原文版本、任务、证据、事件、文章版本和操作记录 | 当前模型与迁移见 `backend/app/models.py` 和 `backend/migrations/versions/`，首版 SQL 快照见 `docs/schema.sql` |
+| 内容接口 | 受保护的导入、解析查询、证据、文章编辑、发布、撤回和成员阅读接口 | 当前接口见运行服务的 `/api/docs` 和 `docs/api.md`，历史接口快照见 `docs/openapi.json` |
 | 内容后台 | 登录、导入记录、正文与表格、证据整理、结构化编辑、预览、发布检查、成员状态与运行信息 | `admin/src/` |
 | 参考材料 | 三篇标准样稿转换为结构化参考内容；六类配置；32 个来源候选；方案与原型快照 | `configs/`、`docs/reference/` |
 | 本地运行 | PostgreSQL、Redis、接口、管理后台和导入任务进程 | `deploy/compose.yaml`；本机 `http://127.0.0.1:8769` |

@@ -2,7 +2,7 @@
 
 接口前缀为 `/api`。管理接口要求管理员会话；成员接口要求有效成员会话。请求和响应使用 JSON，时间以带时区的 UTC 返回，来源日期是独立的日期字段。日期缺失时保存 `null`。
 
-完整请求结构见 [OpenAPI 文件](openapi.json)，交互文档位于运行服务的 `/api/docs`。文档描述已实现接口，汇总接口及收录规则见[日报与周报](digests.md)，通知接口尚未实现。
+当前接口结构由运行服务生成，交互文档位于 `/api/docs`，OpenAPI 定义位于 `/api/openapi.json`。仓库中的 [OpenAPI 文件](openapi.json) 是历史快照。[日报与周报](digests.md) · [微信订阅通知](notifications.md)
 
 小程序成员阅读、收藏、关注与偏好接口见[成员阅读接口](member-reading-api.md)。
 
