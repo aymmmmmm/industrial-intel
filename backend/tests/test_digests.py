@@ -1,4 +1,5 @@
 import json
+import sys
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
@@ -6,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from app import digests as d, digest_worker as dw, worker
+from app import cli, digests as d, digest_worker as dw, worker
 from app.config import settings
 from app.models import (
     Article,
@@ -127,7 +128,13 @@ def test_only_empty_daily_section_lead_extra_is_ignored():
         dw.parse_output(raw, "daily")
 
 
-def test_daily_tick_recovers_only_matching_saved_output_once(published, monkeypatch):
+def recover_daily_cli(monkeypatch, sessions, issue_id, owner="admin"):
+    monkeypatch.setattr(cli, "SessionLocal", sessions)
+    monkeypatch.setattr(sys, "argv", ["app.cli", "recover-daily-output", issue_id, "--owner", owner])
+    cli.main()
+
+
+def test_legacy_daily_cli_recovers_only_matching_saved_output_once(published, monkeypatch, capsys):
     client, sessions, _, _, _ = published
     issue = create(published)
     client.put("/api/admin/digests/schedule", json={"enabled": True, "config": {}}).raise_for_status()
@@ -145,26 +152,44 @@ def test_daily_tick_recovers_only_matching_saved_output_once(published, monkeypa
     monkeypatch.setattr(dw, "now", lambda: local_now)
     request = json.loads((directory / "request.json").read_text())
     (directory / "request.json").write_text(json.dumps({**request, "source_hash": "wrong"}))
-    dw.digest_tick.run()
+    with pytest.raises(SystemExit):
+        recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "已保存的请求与原任务记录不一致" in capsys.readouterr().err
     with sessions() as db:
         assert db.get(DigestTask, task.id).status == "failed"
     (directory / "request.json").write_text(json.dumps(request))
+    source_path = directory / "source.json"
+    source = source_path.read_text()
+    source_path.write_text("{}")
+    with pytest.raises(SystemExit):
+        recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "已保存的来源快照与原任务记录不一致" in capsys.readouterr().err
+    source_path.write_text(source)
     dw.digest_tick.run()
     dw.digest_tick.run()
+    with sessions() as db:
+        assert db.get(DigestTask, task.id).status == "failed"
+    with pytest.raises(SystemExit):
+        recover_daily_cli(monkeypatch, sessions, issue["id"], owner="reader")
+    assert "需要有效管理员账号" in capsys.readouterr().err
+    recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "已恢复草稿" in capsys.readouterr().out
+    recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "本期已有汇总版本" in capsys.readouterr().out
     with sessions() as db:
         recovered = db.get(DigestTask, task.id)
         assert recovered.status == "succeeded" and recovered.attempts == 1
         assert recovered.usage == {"input_tokens": 75} and recovered.error_code is None
         assert recovered.validation["generation_warnings"] == raw["warnings"]
         assert db.scalar(select(func.count()).select_from(DigestVersion)) == 1
-        assert db.get(DigestIssue, issue["id"]).published_version is None
+        digest = db.get(DigestIssue, issue["id"])
+        assert digest.published_version is None and digest.automatic_hold
         assert db.scalar(select(func.count()).where(AuditEntry.action == "digest.output_recovered")) == 1
 
 
-def test_daily_tick_recovers_recorded_catchup_without_replacing_evidence(published, monkeypatch):
-    client, sessions, ids, _, _ = published
+def test_legacy_daily_cli_recovers_recorded_catchup_without_replacing_evidence(published, monkeypatch, capsys):
+    _, sessions, ids, _, _ = published
     issue = create(published)
-    client.put("/api/admin/digests/schedule", json={"enabled": True, "config": {}}).raise_for_status()
     with sessions() as db:
         task = db.get(DigestTask, issue["task"]["id"])
         task.status, task.error_code, task.automatic, task.attempts = "failed", "invalid_json", True, 1
@@ -174,6 +199,7 @@ def test_daily_tick_recovers_recorded_catchup_without_replacing_evidence(publish
         local_now = digest.window_end + timedelta(minutes=1)
         digest.edition = "interim"
         task.source_snapshot = {**task.source_snapshot, "edition": "interim"}
+        task.source_hash = dw.generation.prompt_hash(dw.generation.serialize(task.source_snapshot))
         directory = dw.generation.prepare_run(task)
         call_dir = directory / "article" / "call-1"
         call_dir.mkdir(parents=True)
@@ -197,8 +223,9 @@ def test_daily_tick_recovers_recorded_catchup_without_replacing_evidence(publish
         path = call_dir / "provider-content.txt"
         path.write_text(body)
         db.commit()
-    monkeypatch.setattr(dw, "now", lambda: local_now)
-    dw.digest_tick.run()
+    with pytest.raises(SystemExit):
+        recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "阶段摘要缺少自动创建记录" in capsys.readouterr().err
     with sessions() as db:
         assert db.get(DigestTask, task.id).status == "failed"
         db.add(
@@ -215,12 +242,14 @@ def test_daily_tick_recovers_recorded_catchup_without_replacing_evidence(publish
             raw["content"]["themes"][0]["reading"]["blocks"][0]["evidence_ids"][0], "invalid-evidence"
         )
     )
-    dw.digest_tick.run()
+    with pytest.raises(SystemExit):
+        recover_daily_cli(monkeypatch, sessions, issue["id"])
+    assert "正文为空或证据不属于主题关联文章" in capsys.readouterr().err
     with sessions() as db:
         assert not d.latest_version(db, db.get(DigestIssue, issue["id"]))
     path.write_text(body)
-    dw.digest_tick.run()
-    dw.digest_tick.run()
+    recover_daily_cli(monkeypatch, sessions, issue["id"])
+    recover_daily_cli(monkeypatch, sessions, issue["id"])
     with sessions() as db:
         recovered = db.get(DigestTask, task.id)
         assert recovered.status == "succeeded" and recovered.attempts == 1

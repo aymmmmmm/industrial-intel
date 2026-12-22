@@ -174,34 +174,6 @@ def generate_digest(task_id):
                 )
 
 
-def recover_daily_output(db, cfg):
-    if not settings.generation_enabled:
-        return
-    local = now().astimezone(digests.TZ)
-    cutoff = digests.cutoff(local.date(), "daily", cfg)
-    for issue in db.scalars(
-        select(DigestIssue)
-        .where(
-            DigestIssue.kind == "daily",
-            DigestIssue.status == "draft",
-            DigestIssue.automatic_hold.is_(False),
-            DigestIssue.window_end >= cutoff,
-            DigestIssue.window_end <= local,
-        )
-        .with_for_update()
-    ).all():
-        if issue.edition == "scheduled" and issue.window_end == cutoff:
-            recover_issue_output(db, issue)
-        elif issue.edition == "interim" and db.scalar(
-            select(AuditEntry.id).where(
-                AuditEntry.action == "digest.catchup_created",
-                AuditEntry.target_id == "daily-catchup-" + str(local.date()),
-                AuditEntry.details["issue_id"].as_string() == issue.id,
-            )
-        ):
-            recover_issue_output(db, issue)
-
-
 def unique_fields(pairs):
     result = {}
     for key, value in pairs:
@@ -242,27 +214,48 @@ def recover_section_boundary(directory, task):
     return digests.DigestOutput.model_validate(raw)
 
 
-def recover_issue_output(db, issue):
+def recover_daily_output(db, issue_id, operator):
+    """Recover a legacy model result as a draft within the caller's transaction."""
+    issue = db.scalar(select(DigestIssue).where(DigestIssue.id == issue_id).with_for_update())
+    if not issue or issue.kind != "daily":
+        raise GenerationFailure("not_daily", "未找到指定的日报期次")
     if digests.latest_version(db, issue):
-        return
+        return False
+    if issue.status != "draft":
+        raise GenerationFailure("not_draft", "只能恢复处于草稿状态的日报")
     task = digests.latest_task(db, issue)
     if (
         not task
         or not task.automatic
+        or task.provider not in {"codex", "deepseek"}
         or task.status != "failed"
-        or task.error_code
-        not in (
-            "generation_error",
-            "invalid_json",
-        )
+        or task.attempts < 1
+        or task.error_code not in {"generation_error", "invalid_json"}
     ):
-        return
-    member = valid_owner(db, task.requested_by)
-    if not member:
-        return
+        raise GenerationFailure("not_recoverable", "此期最新任务不是可恢复输出的旧自动日报任务")
+    if not valid_owner(db, task.requested_by):
+        raise GenerationFailure("owner_disabled", "原任务提交管理员已停用或失去权限")
+    if issue.edition == "interim" and not db.scalar(
+        select(AuditEntry.id)
+        .where(
+            AuditEntry.action == "digest.catchup_created",
+            AuditEntry.target_id == "daily-catchup-" + str(issue.window_end.astimezone(digests.TZ).date()),
+            AuditEntry.details["issue_id"].as_string() == issue.id,
+        )
+        .limit(1)
+    ):
+        raise GenerationFailure("not_automatic_catchup", "阶段摘要缺少自动创建记录")
+    if (
+        not isinstance(task.source_snapshot, dict)
+        or task.source_snapshot.get("kind") != "daily"
+        or generation.prompt_hash(generation.serialize(task.source_snapshot)) != task.source_hash
+        or generation.prompt_hash(task.prompt) != task.prompt_hash
+    ):
+        raise GenerationFailure("mismatched_task", "原任务的来源快照或提示词校验失败")
+
     directory = settings.data_dir / "generations" / task.id / str(task.attempts)
     try:
-        request = json.loads((directory / "request.json").read_text())
+        request = json.loads((directory / "request.json").read_text(), object_pairs_hook=unique_fields)
         expected = dict(
             task_id=task.id,
             attempt=task.attempts,
@@ -272,25 +265,30 @@ def recover_issue_output(db, issue):
             model=task.model,
         )
         if not isinstance(request, dict) or any(request.get(key) != value for key, value in expected.items()):
-            return
+            raise GenerationFailure("mismatched_request", "已保存的请求与原任务记录不一致")
+        snapshot = json.loads((directory / "source.json").read_text(), object_pairs_hook=unique_fields)
+        if snapshot != task.source_snapshot:
+            raise GenerationFailure("mismatched_snapshot", "已保存的来源快照与原任务记录不一致")
         if task.error_code == "invalid_json":
             output = recover_section_boundary(directory, task)
             if output is None:
-                return
+                raise GenerationFailure("invalid_output", "已保存的模型输出无法按旧格式恢复")
         else:
             raw = json.loads((directory / "response.json").read_text(), object_pairs_hook=unique_fields)
             output, repaired = parse_output(raw, "daily")
             if not repaired:
-                return
+                raise GenerationFailure("invalid_output", "已保存的模型输出与旧故障格式不一致")
         content = digests.validate_content(output.content.model_dump(mode="json"), task.source_snapshot)
-    except (OSError, ValueError, GenerationFailure):
-        return
-    checks = digests.source_checks(db, task.source_snapshot)
+        checks = digests.source_checks(db, task.source_snapshot)
+    except OSError:
+        raise GenerationFailure("missing_output", "原任务的请求或输出文件不可读取") from None
+    except (KeyError, TypeError, ValueError):
+        raise GenerationFailure("invalid_output", "已保存的模型输出未通过结构校验") from None
     if checks["errors"]:
-        return
+        raise GenerationFailure("source_unavailable", "；".join(checks["errors"]))
     digests.audit(
         db,
-        member,
+        operator,
         "digest.output_recovered",
         issue.id,
         {
@@ -300,7 +298,9 @@ def recover_issue_output(db, issue):
         },
     )
     task.error_code = task.error = None
-    save_generated(db, issue, task, member, output, content, checks)
+    issue.automatic_hold = True
+    save_generated(db, issue, task, operator, output, content, checks)
+    return True
 
 
 def catchup_daily(db, schedule, member, cfg):
@@ -396,7 +396,6 @@ def digest_tick():
                             setattr(schedule, "next_" + kind, digests.next_cutoff(due, kind, cfg))
                     except HTTPException as exc:
                         schedule.last_error = str(exc.detail)
-                recover_daily_output(db, cfg)
                 catchup_daily(db, schedule, member, cfg)
         db.commit()
         pending = db.scalars(select(DigestTask.id).where(DigestTask.status == "queued")).all()
