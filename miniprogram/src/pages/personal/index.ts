@@ -1,4 +1,3 @@
-import { API_BASE } from "../../config";
 import {
   ApiError,
   refreshList,
@@ -14,6 +13,14 @@ import {
   Preferences,
   Tap,
 } from "../../lib/types";
+import {
+  SubscriptionReceipt,
+  finishSubscription,
+  lockSubscription,
+  pendingSubscriptions,
+  persistSubscriptions,
+  rememberSubscription,
+} from "../../lib/subscription-receipts";
 import {
   statusData,
   beginRefresh,
@@ -33,14 +40,8 @@ type Channel = {
   grants: Record<string, number> | null;
   message: string;
 };
-type Subscription = { id: string; template_id: string };
-type AcceptedSubscription = { templateId: string; grantId?: string };
-type AcceptedSubscriptions = Record<string, AcceptedSubscription>;
-const receiptKey = (memberId: string) =>
-  `intel-subscriptions:${API_BASE}:${memberId}`;
-function loadReceipts(memberId: string): AcceptedSubscriptions {
-  return wx.getStorageSync(receiptKey(memberId)) || {};
-}
+const sessionChangedNotice = "微信已允许，请回到原账号保存本次授权";
+const confirmPath = "/reader/notifications/confirm";
 const subscriptionDeclines: Record<string, string> = {
   reject: "你未允许本次订阅",
   ban: "微信不允许订阅这类通知，请检查订阅设置",
@@ -85,7 +86,7 @@ Component({
     channel: null as Channel | null,
     channelMemberId: "",
     channelSession: -1,
-    acceptedSubscriptions: {} as AcceptedSubscriptions,
+    acceptedSubscriptions: {} as Record<string, boolean>,
   },
   methods: {
     ...scrollMethods,
@@ -96,10 +97,12 @@ Component({
     },
     async onShow() {
       await this.showCached();
+      await this.retrySubscriptions();
     },
     async onPullDownRefresh() {
       try {
         await this.showCached(true);
+        await this.retrySubscriptions();
       } finally {
         wx.stopPullDownRefresh();
       }
@@ -153,34 +156,43 @@ Component({
         request<{ member: Member }>("/auth/session"),
       ]);
       if (stamp !== sessionStamp()) return;
-      const acceptedSubscriptions: AcceptedSubscriptions = {};
-      if (channel.configured && channel.bound) {
-        const stored = loadReceipts(member.id);
-        for (const [kind, templateId] of Object.entries(channel.templates)) {
-          if (stored[kind]?.templateId === templateId)
-            acceptedSubscriptions[kind] = stored[kind];
-        }
-      }
       this.setData({
         channel,
         channelMemberId: member.id,
         channelSession: stamp,
-        acceptedSubscriptions,
       });
+      this.updateSubscriptionState();
     },
-    rememberSubscription(kind: string, receipt: AcceptedSubscription | null) {
-      const memberId = this.data.channelMemberId;
-      const stored = { ...loadReceipts(memberId) };
-      const acceptedSubscriptions = { ...this.data.acceptedSubscriptions };
-      if (receipt) {
-        stored[kind] = receipt;
-        acceptedSubscriptions[kind] = receipt;
-      } else {
-        delete stored[kind];
-        delete acceptedSubscriptions[kind];
-      }
-      wx.setStorageSync(receiptKey(memberId), stored);
+    updateSubscriptionState() {
+      const { channel, channelMemberId, channelSession } = this.data;
+      if (channelSession !== sessionStamp()) return;
+      const receipts = channel?.configured && channel.bound
+        ? pendingSubscriptions(channelMemberId, channel.templates)
+        : [];
+      const acceptedSubscriptions = Object.fromEntries(receipts.map(({ kind }) => [kind, true]));
       this.setData({ acceptedSubscriptions });
+      return receipts;
+    },
+    async retrySubscriptions() {
+      if (this.data.kind !== "notifications" || this.data.saving || this.data.authRequired) return;
+      const { channelMemberId, channelSession } = this.data;
+      const receipts = this.updateSubscriptionState();
+      if (!receipts?.length) return;
+      this.setData({ saving: true });
+      try {
+        for (const receipt of receipts) {
+          if (channelSession !== sessionStamp()) break;
+          const release = lockSubscription(channelMemberId, receipt.kind, receipt.templateId);
+          if (!release) continue;
+          try {
+            await this.confirmSubscription(channelMemberId, channelSession, receipt, false);
+          } finally {
+            release();
+          }
+        }
+      } finally {
+        this.setData({ saving: false });
+      }
     },
     async bindWechat() {
       if (this.data.saving) return;
@@ -220,12 +232,14 @@ Component({
       ) {
         return;
       }
+      const release = lockSubscription(channelMemberId, kind, templateId);
+      if (!release) return;
       this.setData({ saving: true });
       try {
-        let receipt = loadReceipts(channelMemberId)[kind];
-        if (!receipt || receipt.templateId !== templateId) {
+        let [receipt] = pendingSubscriptions(channelMemberId, { [kind]: templateId });
+        if (!receipt) {
           if (this.data.acceptedSubscriptions[kind]) {
-            await this.loadChannel();
+            this.updateSubscriptionState();
             return;
           }
           if (typeof wx.requestSubscribeMessage !== "function")
@@ -238,58 +252,45 @@ Component({
                 fail: (error) => reject(new Error(subscriptionError(error))),
               }),
             );
-          if (stamp !== sessionStamp()) return;
           const value = result[templateId];
           if (value !== "accept") {
+            if (stamp !== sessionStamp()) return;
             wx.showToast({
               title: subscriptionDeclines[value] || "微信未返回授权结果，请重试",
               icon: "none",
             });
             return;
           }
-          receipt = { templateId };
-          this.rememberSubscription(kind, receipt);
+          receipt = rememberSubscription(channelMemberId, kind, templateId);
         }
-        if (!receipt.grantId) {
-          const prepared = await request<Subscription>(
-            "/reader/notifications/prepare",
-            "POST",
-            { kind },
-          );
-          if (stamp !== sessionStamp()) return;
-          if (prepared.template_id !== templateId) {
-            this.rememberSubscription(kind, null);
-            await this.loadChannel();
-            throw new Error("订阅模板已更新，请重新订阅");
-          }
-          if (!prepared.id)
-            throw new Error("授权保存请求没有返回编号，请重试");
-          receipt = { ...receipt, grantId: prepared.id };
-          this.rememberSubscription(kind, receipt);
+        if (stamp !== sessionStamp()) {
+          wx.showToast({ title: sessionChangedNotice, icon: "none" });
+          return;
         }
-        let status: string;
-        try {
-          ({ status } = await request<{ status: string }>(
-            `/reader/notifications/grants/${receipt.grantId}`,
-            "POST",
-            { result: "accept" },
-          ));
-        } catch (error) {
-          if (
-            stamp === sessionStamp() &&
-            error instanceof ApiError &&
-            [404, 409].includes(error.status)
-          ) {
-            this.rememberSubscription(kind, null);
-            throw new Error("本次授权保存请求已失效，请重新订阅");
-          }
-          throw error;
-        }
-        if (stamp !== sessionStamp()) return;
+        this.updateSubscriptionState();
+        await this.confirmSubscription(channelMemberId, stamp, receipt, true);
+      } catch (error) {
+        if (stamp === sessionStamp()) actionFailure(this, error);
+      } finally {
+        release();
+        this.setData({ saving: false });
+      }
+    },
+    async confirmSubscription(memberId: string, stamp: number, receipt: SubscriptionReceipt, interactive: boolean) {
+      persistSubscriptions(memberId);
+      try {
+        const { id, status } = await request<{ id: string; status: string }>(confirmPath, "POST", {
+          kind: receipt.kind,
+          template_id: receipt.templateId,
+          receipt_id: receipt.receiptId,
+          ...(receipt.legacyGrantId ? { legacy_grant_id: receipt.legacyGrantId } : {}),
+        });
         const confirmed = ["accepted", "reserved", "consumed"].includes(status);
-        if (!confirmed && status !== "rejected")
-          throw new Error("服务器未确认保存结果，请重试");
-        this.rememberSubscription(kind, null);
+        if (!id || (!confirmed && status !== "rejected"))
+          throw new Error("服务器未返回有效的授权确认");
+        finishSubscription(memberId, receipt);
+        if (stamp !== sessionStamp()) return;
+        this.updateSubscriptionState();
         if (confirmed) this.setData({ "channel.grants": null });
         try {
           await this.loadChannel();
@@ -301,7 +302,7 @@ Component({
           wx.showToast({ title: "授权已保存，剩余次数暂未更新，请刷新", icon: "none" });
           return;
         }
-        if (stamp !== sessionStamp()) return;
+        if (stamp !== sessionStamp() || (!interactive && confirmed)) return;
         wx.showToast({
           title: status === "accepted"
             ? "已授权一次通知"
@@ -311,9 +312,16 @@ Component({
           icon: "none",
         });
       } catch (error) {
-        actionFailure(this, error);
-      } finally {
-        this.setData({ saving: false });
+        if (stamp !== sessionStamp()) {
+          if (interactive) wx.showToast({ title: sessionChangedNotice, icon: "none" });
+          return;
+        }
+        if (error instanceof ApiError && [401, 403, 428].includes(error.status)) {
+          actionFailure(this, error);
+          return;
+        }
+        const reason = error instanceof ApiError && error.status === 0 ? error.message : "请重试保存";
+        if (interactive) wx.showToast({ title: `微信已允许，保存授权失败：${reason}`, icon: "none" });
       }
     },
     async loadMore() {

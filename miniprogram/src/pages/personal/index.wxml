@@ -52,7 +52,7 @@
     >
     <view wx:for="{{['daily','weekly','major']}}" wx:key="*this">
       <button
-        wx:if="{{channel.bound && channel.templates[item] && prefs[item]}}"
+        wx:if="{{channel.bound && channel.templates[item] && (prefs[item] || acceptedSubscriptions[item])}}"
         disabled="{{saving}}"
         data-kind="{{item}}"
         bindtap="subscribe"
@@ -62,7 +62,7 @@
           wx:if="{{!acceptedSubscriptions[item] && channel.grants}}"
           >（剩余 {{channel.grants[item] || 0}} 次）</text>
       </button>
-      <view wx:if="{{acceptedSubscriptions[item] && prefs[item]}}" class="meta"
+      <view wx:if="{{acceptedSubscriptions[item]}}" class="meta"
         >微信已允许，授权尚未确认保存。</view>
     </view>
     <view class="menu"

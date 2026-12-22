@@ -4,11 +4,14 @@ import json
 import re
 from datetime import timedelta
 from typing import Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 import httpx
+from httpx import HTTPStatusError
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .auth import require_admin, require_member
 from .config import settings
@@ -22,6 +25,7 @@ from .models import (
     ReaderPreferences,
     Article,
     ArticleVersion,
+    AuditEntry,
     DigestIssue,
     DigestTask,
     DigestVersion,
@@ -38,9 +42,17 @@ DAILY_SOURCE_UNVERIFIED = "无法核对本期全部已收录原文，未发送�
 
 
 class DeliveryError(Exception):
-    def __init__(self, message, uncertain=False):
+    def __init__(self, message, uncertain=False, *, before_send=False, retryable=False, blocked=False):
         super().__init__(message)
         self.uncertain = uncertain
+        self.before_send = before_send
+        self.retryable = retryable
+        self.blocked = blocked
+
+
+class DailyDeliveryExpired(DeliveryError):
+    def __init__(self):
+        super().__init__(DAILY_OTHER_DAY, before_send=True)
 
 
 def templates():
@@ -78,7 +90,7 @@ def secret():
             raise OSError()
         return value
     except OSError:
-        raise DeliveryError("AppSecret 未配置或文件权限不符合要求") from None
+        raise DeliveryError("AppSecret 未配置或文件权限不符合要求", before_send=True) from None
 
 
 def configured():
@@ -155,14 +167,27 @@ def wx_call(path, *, payload=None, params=None, sending=False):
             if not isinstance(data, dict):
                 raise ValueError()
             return data
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError) as exc:
         # A lost response is not proof of failed delivery; never automatically replay it.
+        retryable = (
+            not isinstance(exc, HTTPStatusError)
+            or exc.response.status_code == 429
+            or exc.response.status_code >= 500
+        )
         raise DeliveryError(
-            "微信响应未确认，请核对后处理" if sending else "微信服务暂不可用", uncertain=sending
+            "微信响应未确认，请核对后处理" if sending else "微信服务暂不可用",
+            uncertain=sending,
+            before_send=not sending,
+            retryable=not sending and retryable,
         ) from None
 
 
 def send_message(binding, grant, item):
+    template = templates().get(item.kind)
+    if not template:
+        raise DeliveryError("订阅模板暂不可用", before_send=True, blocked=True)
+    if template["id"] != grant.template_id:
+        raise DeliveryError("订阅模板已变化，请重新授权", before_send=True, blocked=True)
     token = wx_call(
         "/cgi-bin/stable_token",
         payload={
@@ -172,19 +197,29 @@ def send_message(binding, grant, item):
             "force_refresh": False,
         },
     )
-    if not token.get("access_token"):
-        raise DeliveryError("微信凭据校验失败，未发送消息；错误码 " + str(token.get("errcode", "unknown")))
-    template = templates().get(item.kind)
-    if not template or template["id"] != grant.template_id:
-        raise DeliveryError("订阅模板已变化，请重新授权")
+    access_token = token.get("access_token")
+    if not isinstance(access_token, str) or not access_token:
+        error_code = token.get("errcode")
+        raise DeliveryError(
+            "未取得微信发送凭据，未发送消息；错误码 "
+            + str(error_code if error_code is not None else "unknown"),
+            before_send=True,
+            retryable=error_code in (None, -1),
+        )
+    current_template = templates().get(item.kind)
+    if current_template != template:
+        raise DeliveryError("订阅模板已变化或暂不可用", before_send=True, blocked=True)
+    at = now().astimezone(BEIJING)
+    if item.kind == "daily" and item.started_at.astimezone(BEIJING).date() != at.date():
+        raise DailyDeliveryExpired()
     values = {
         "title": item.title[:20],
-        "time": now().astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M"),
+        "time": at.strftime("%Y-%m-%d %H:%M"),
         "kind": {"daily": "每日摘要", "weekly": "每周情报", "major": "重要文章"}[item.kind],
     }
     result = wx_call(
         "/cgi-bin/message/subscribe/send",
-        params={"access_token": token["access_token"]},
+        params={"access_token": access_token},
         payload={
             "touser": binding.openid,
             "template_id": grant.template_id,
@@ -198,10 +233,11 @@ def send_message(binding, grant, item):
         },
         sending=True,
     )
-    if result.get("errcode") != 0:
-        raise DeliveryError(
-            "微信拒绝发送，错误码 " + str(result.get("errcode", "unknown")), uncertain="errcode" not in result
-        )
+    error_code = result.get("errcode")
+    if type(error_code) is not int:
+        raise DeliveryError("微信响应未确认，请核对后处理", uncertain=True)
+    if error_code != 0:
+        raise DeliveryError(f"微信拒绝发送，错误码 {error_code}")
 
 
 @router.get("/api/reader/notifications")
@@ -323,6 +359,82 @@ def consent(
     audit(db, member, "wechat.consent", grant.id, {"result": data.result})
     db.commit()
     return {"status": grant.status}
+
+
+class Confirm(Prepare):
+    template_id: str = Field(min_length=1, max_length=128)
+    receipt_id: UUID
+    legacy_grant_id: UUID | None = None
+
+
+def confirmed_receipt(entry: AuditEntry, member_id: str, details: dict):
+    if entry.action != "wechat.consent" or entry.member_id != member_id or entry.details != details:
+        raise HTTPException(409, "订阅回执与已记录的授权信息不一致")
+    return {"id": entry.target_id, "status": "accepted"}
+
+
+@router.post("/api/reader/notifications/confirm")
+def confirm(data: Confirm, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+    member_id = member.id
+    receipt_id = str(data.receipt_id)
+    legacy_grant_id = str(data.legacy_grant_id) if data.legacy_grant_id else None
+    audit_id = str(uuid5(NAMESPACE_URL, f"industrial-intel/wechat/confirm/{receipt_id}"))
+    details = {
+        "result": "accept",
+        "kind": data.kind,
+        "template_id": data.template_id,
+        "receipt_id": receipt_id,
+        "legacy_grant_id": legacy_grant_id,
+    }
+    recorded = db.get(AuditEntry, audit_id)
+    if recorded:
+        return confirmed_receipt(recorded, member_id, details)
+
+    grant = None
+    if legacy_grant_id:
+        grant = db.scalar(
+            select(NotificationGrant)
+            .where(NotificationGrant.id == legacy_grant_id, NotificationGrant.member_id == member_id)
+            .with_for_update()
+        )
+        if not grant:
+            raise HTTPException(404, "原订阅授权不存在")
+        if grant.kind != data.kind or grant.template_id != data.template_id:
+            raise HTTPException(409, "订阅回执与原授权的类别或模板不一致")
+        if grant.status not in {"pending", "accepted", "reserved", "consumed"}:
+            raise HTTPException(409, "原订阅授权未被接受，请重新订阅")
+
+    template = templates().get(data.kind) if configured() else None
+    if not template or not db.get(WechatBinding, member_id):
+        raise HTTPException(409, "请先完成通知配置和微信绑定")
+    if template["id"] != data.template_id:
+        raise HTTPException(409, "通知模板已变更，请重新订阅")
+
+    if grant is None:
+        grant = NotificationGrant(
+            id=str(uuid5(NAMESPACE_URL, f"industrial-intel/wechat/grant/{member_id}/{receipt_id}")),
+            member_id=member_id,
+            kind=data.kind,
+            template_id=data.template_id,
+            status="accepted",
+            expires_at=now(),
+        )
+        db.add(grant)
+    elif grant.status == "pending":
+        grant.status = "accepted"
+    grant_id = grant.id
+    db.add(
+        AuditEntry(id=audit_id, member_id=member_id, action="wechat.consent", target_id=grant_id, details=details)
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        recorded = db.get(AuditEntry, audit_id)
+        if recorded is None:
+            raise
+        return confirmed_receipt(recorded, member_id, details)
+    return {"id": grant_id, "status": "accepted"}
 
 
 def daily_rejection(db, issue, version, at):
@@ -482,18 +594,22 @@ def beijing_day(at):
     return start, start + timedelta(days=1)
 
 
-def daily_slot_used(db, item, at):
+def daily_slot_owner(db, item, at):
     start, end = beijing_day(at)
     sent_at = func.coalesce(Notification.started_at, Notification.finished_at, Notification.created_at)
-    query = select(Notification.id).where(
-        Notification.member_id == item.member_id,
-        Notification.kind == "daily",
-        Notification.id != item.id,
-        Notification.status.in_(["sending", "sent", "unknown"]),
-        sent_at >= start,
-        sent_at < end,
+    query = (
+        select(Notification.status, DigestIssue.window_end)
+        .outerjoin(DigestIssue, DigestIssue.id == Notification.target_id)
+        .where(
+            Notification.member_id == item.member_id,
+            Notification.kind == "daily",
+            Notification.id != item.id,
+            Notification.status.in_(["sending", "sent", "unknown"]),
+            sent_at >= start,
+            sent_at < end,
+        )
     )
-    return db.scalar(query.limit(1)) is not None
+    return db.execute(query.order_by(Notification.status == "sending", sent_at.desc()).limit(1)).first()
 
 
 def newer_daily_pending(db, item, issue, at):
@@ -517,7 +633,7 @@ def newer_daily_pending(db, item, issue, at):
     return False
 
 
-def deliver(item_id):
+def deliver(item_id, *, due_only=False):
     with SessionLocal() as db:
         member_id = db.scalar(select(Notification.member_id).where(Notification.id == item_id))
         if not member_id:
@@ -525,7 +641,11 @@ def deliver(item_id):
         # Match the account-before-notification order of authenticated writes.
         member = db.scalar(select(Member).where(Member.id == member_id).with_for_update())
         item = db.scalar(select(Notification).where(Notification.id == item_id).with_for_update())
-        if not item or item.status not in {"queued", "blocked"}:
+        if (
+            not item
+            or item.status not in {"queued", "blocked"}
+            or (due_only and item.next_attempt_at > now())
+        ):
             return
         item.next_attempt_at = now() + timedelta(minutes=5)
         prefs = db.get(ReaderPreferences, item.member_id)
@@ -537,7 +657,11 @@ def deliver(item_id):
         obj, title, page, rejection = found
         if item.kind == "daily":
             at = now()
-            if not rejection and daily_slot_used(db, item, at):
+            if not rejection and (owner := daily_slot_owner(db, item, at)):
+                if owner.status == "sending" and owner.window_end and owner.window_end < obj.window_end:
+                    item.error = "等待确认当天另一条日报通知的发送结果"
+                    db.commit()
+                    return
                 rejection = "今天已有一条日报通知在发送、已发送或发送结果未知"
             if rejection:
                 item.status, item.error, item.finished_at = "cancelled", rejection, at
@@ -585,16 +709,42 @@ def deliver(item_id):
         item.target_version = obj.published_version
         item.grant_id, grant.status = grant.id, "reserved"
         item.status, item.started_at, item.error = "sending", sending_at, None
+        item.finished_at = None
         item.attempts += 1
         db.commit()
+        failure = None
         try:
             send_message(binding, grant, item)
-            item.status, grant.status = "sent", "consumed"
         except DeliveryError as exc:
-            item.status, item.error = ("unknown" if exc.uncertain else "failed"), str(exc)
-            grant.status = "consumed" if exc.uncertain else "reserved"
+            failure = exc
         except Exception:
-            item.status, item.error, grant.status = "unknown", "发送过程异常，未自动重试", "consumed"
+            failure = DeliveryError("发送过程异常，未自动重试", uncertain=True)
+
+        db.scalar(select(Member.id).where(Member.id == member_id).with_for_update())
+        item = db.scalar(
+            select(Notification)
+            .where(Notification.id == item_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if not item or item.status != "sending" or item.started_at != sending_at:
+            return
+        if not failure:
+            item.status, grant.status = "sent", "consumed"
+        elif failure.before_send and not failure.uncertain:
+            item.grant_id, grant.status = None, "accepted"
+            item.status, item.error = "failed", str(failure)
+            if isinstance(failure, DailyDeliveryExpired):
+                item.status = "cancelled"
+            elif item.attempts < 3:
+                if failure.blocked:
+                    item.status = "blocked"
+                elif failure.retryable:
+                    item.status = "queued"
+                item.next_attempt_at = now() + timedelta(minutes=5)
+        else:
+            item.status, item.error = ("unknown" if failure.uncertain else "failed"), str(failure)
+            grant.status = "consumed" if failure.uncertain else "reserved"
         item.finished_at = now()
         db.commit()
 
@@ -602,17 +752,27 @@ def deliver(item_id):
 @celery.task(name="industrial_intel.notification_tick")
 def tick():
     with SessionLocal() as db:
-        for item in db.scalars(
-            select(Notification).where(
-                Notification.status == "sending", Notification.started_at < now() - timedelta(minutes=5)
+        stale_before = now() - timedelta(minutes=5)
+        stale = list(
+            db.execute(
+                select(Notification.id, Notification.member_id).where(
+                    Notification.status == "sending", Notification.started_at < stale_before
+                )
             )
-        ):
-            item.status, item.error, item.finished_at = (
-                "unknown",
-                "发送执行中断，送达结果未知，未自动重试",
-                now(),
-            )
-        db.commit()
+        )
+        for item_id, member_id in stale:
+            db.scalar(select(Member.id).where(Member.id == member_id).with_for_update())
+            item = db.scalar(select(Notification).where(Notification.id == item_id).with_for_update())
+            if item and item.status == "sending" and item.started_at < stale_before:
+                item.status, item.error, item.finished_at = (
+                    "unknown",
+                    "发送执行中断，送达结果未知，未自动重试",
+                    now(),
+                )
+                if item.grant_id:
+                    grant = db.get(NotificationGrant, item.grant_id)
+                    grant.status = "consumed"
+            db.commit()
         ids = list(
             db.scalars(
                 select(Notification.id)
@@ -622,4 +782,4 @@ def tick():
             )
         )
     for item_id in ids:
-        deliver(item_id)
+        deliver(item_id, due_only=True)

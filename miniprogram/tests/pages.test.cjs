@@ -57,11 +57,11 @@ function mount(name, q = {}) {
 }
 const ok = (o, data) =>
   o.success({ statusCode: 200, data, header: {}, cookies: [] });
-function loggedIn() {
+function loggedIn(member = "member", cookie = "test") {
   store.set("intel-session:http://127.0.0.1:8769/api", {
-    cookie: "intel_session=test",
+    cookie: `intel_session=${cookie}`,
     csrf: "csrf",
-    member: { id: "member" },
+    member: { id: member },
   });
 }
 beforeEach(() => {
@@ -71,6 +71,7 @@ beforeEach(() => {
   }
   global.getCurrentPages = () => [{}];
   navigation = "";
+  notificationMember = `subscription-member-${++notificationTestNumber}`;
   handler = () => {
     throw Error("unexpected request");
   };
@@ -842,39 +843,42 @@ for (const [receiptStatus, expectedNotice] of [
     loggedIn();
     const writes = [];
     const notices = [];
-    let invoked = 0, prepared = 0;
+    let invoked = 0;
     t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
     handler = (o) => notificationReplies(o, {
-      prepare: () => { prepared++; ok(o, { id: "grant-one", template_id: "template-one" }); },
-      grant: () => { writes.push(o.data); ok(o, { status: receiptStatus }); },
+      confirm: () => { writes.push(o.data); ok(o, { id: "grant-one", status: receiptStatus }); },
       grantCount: writes.length > 0 && receiptStatus === "accepted" ? 1 : 0,
     });
     global.wx.requestSubscribeMessage = (o) => {
       invoked++;
       assert.deepEqual(o.tmplIds, ["template-one"]);
-      assert.equal(prepared, 0);
+      assert.equal(writes.length, 0);
       void o.success({ "template-one": "accept" });
     };
     t.after(() => delete global.wx.requestSubscribeMessage);
     const page = mount("personal", { kind: "notifications" });
     await page.instance.onShow();
     assert.equal(invoked, 0);
-    assert.equal(prepared, 0);
+    assert.equal(writes.length, 0);
     await page.instance.subscribe(dailyTap);
     assert.equal(invoked, 1);
-    assert.equal(prepared, 1);
-    assert.deepEqual(writes, [{ result: "accept" }]);
+    assert.equal(writes.length, 1);
+    assert.match(writes[0].receipt_id, receiptPattern);
+    assert.deepEqual(writes[0], { kind: "daily", template_id: "template-one", receipt_id: writes[0].receipt_id });
     assert.deepEqual(notices, [expectedNotice]);
     assert.equal(page.data.channel.grants.daily, receiptStatus === "accepted" ? 1 : 0);
     assert.equal(page.data.saving, false);
   });
 
 const dailyTap = { currentTarget: { dataset: { kind: "daily" } } };
+const receiptPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+let notificationTestNumber = 0;
+let notificationMember;
+const storedReceipts = (member = notificationMember) => `intel-subscriptions:http://127.0.0.1:8769/api:${member}`;
 function notificationReplies(o, options = {}) {
-  if (o.url.endsWith("/auth/session")) return ok(o, { member: { id: options.member || "member" } });
+  if (o.url.endsWith("/auth/session")) return ok(o, { member: { id: options.member || notificationMember } });
   if (o.url.endsWith("/preferences")) return ok(o, { daily: true, major: false, weekly: false });
-  if (o.url.endsWith("/prepare") && options.prepare) return options.prepare();
-  if (o.url.includes("/grants/") && options.grant) return options.grant();
+  if (o.url.endsWith("/confirm") && options.confirm) return options.confirm();
   assert.equal(o.method, "GET");
   return ok(o, {
     configured: true,
@@ -890,7 +894,7 @@ for (const [choice, notice] of [
   [undefined, "微信未返回授权结果，请重试"],
   [20004, "微信的订阅消息总开关已关闭，请在小程序设置中开启"],
 ])
-  test(`WeChat result ${choice} without acceptance never prepares a grant`, async (t) => {
+  test(`WeChat result ${choice} without acceptance never submits a confirmation`, async (t) => {
     loggedIn();
     const notices = [];
     t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
@@ -907,21 +911,20 @@ for (const [choice, notice] of [
     assert.equal(page.data.saving, false);
   });
 
-test("a lost server receipt can be retried after reopening without a new WeChat prompt or grant", async (t) => {
+test("a lost confirmation response retries the same receipt on reopening without a new WeChat prompt", async (t) => {
   loggedIn();
-  let prompts = 0, prepared = 0, writes = 0;
+  let prompts = 0;
+  const writes = [];
   global.wx.requestSubscribeMessage = (o) => {
     prompts++;
     o.success({ "template-one": "accept" });
   };
   t.after(() => delete global.wx.requestSubscribeMessage);
   handler = (o) => notificationReplies(o, {
-    prepare: () => { prepared++; ok(o, { id: "grant-one", template_id: "template-one" }); },
-    grant: () => {
-      assert.match(o.url, /\/grants\/grant-one$/);
-      assert.deepEqual(o.data, { result: "accept" });
-      if (++writes === 1) o.fail({ errMsg: "timeout" });
-      else ok(o, { status: "accepted" });
+    confirm: () => {
+      writes.push(o.data);
+      if (writes.length === 1) o.fail({ errMsg: "timeout" });
+      else ok(o, { id: "grant-one", status: "accepted" });
     },
   });
 
@@ -933,10 +936,9 @@ test("a lost server receipt can be retried after reopening without a new WeChat 
   loggedIn();
   const openedAgain = mount("personal", { kind: "notifications" });
   await openedAgain.instance.onShow();
-  assert.match(openedAgain.dom.textContent, /重试保存日报授权/);
-  assert.equal(writes, 1);
-  await openedAgain.instance.subscribe(dailyTap);
-  assert.deepEqual([prompts, prepared, writes], [1, 1, 2]);
+  assert.equal(prompts, 1);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
   assert.doesNotMatch(openedAgain.dom.textContent, /重试保存日报授权/);
 });
 
@@ -950,8 +952,7 @@ test("failed count refresh still reports confirmed authorization without display
   handler = (o) => {
     if (saved && o.url.endsWith("/reader/notifications")) return o.fail({ errMsg: "timeout" });
     return notificationReplies(o, {
-      prepare: () => ok(o, { id: "grant-one", template_id: "template-one" }),
-      grant: () => { saved = true; ok(o, { status: "accepted" }); },
+      confirm: () => { saved = true; ok(o, { id: "grant-one", status: "accepted" }); },
     });
   };
   const page = mount("personal", { kind: "notifications" });
@@ -962,42 +963,44 @@ test("failed count refresh still reports confirmed authorization without display
   assert.doesNotMatch(page.dom.textContent, /剩余 0 次|重试保存日报授权/);
 });
 
-test("an expired granted ID does not replay an earlier acceptance onto a new request", async (t) => {
+test("storage write failure still submits and a manual retry reuses the in-memory receipt", async (t) => {
   loggedIn();
-  let prompts = 0, prepared = 0, writes = 0;
+  let prompts = 0;
+  const writes = [];
   const notices = [];
   t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+  const setStorage = global.wx.setStorageSync;
+  t.mock.method(global.wx, "setStorageSync", (key, value) => {
+    if (key === storedReceipts()) throw Error("storage full");
+    setStorage(key, value);
+  });
   global.wx.requestSubscribeMessage = (o) => { prompts++; o.success({ "template-one": "accept" }); };
   t.after(() => delete global.wx.requestSubscribeMessage);
   handler = (o) => notificationReplies(o, {
-    prepare: () => ok(o, { id: `grant-${++prepared}`, template_id: "template-one" }),
-    grant: () => {
-      if (++writes === 1) o.fail({ errMsg: "timeout" });
-      else if (writes === 2) {
-        assert.match(o.url, /\/grants\/grant-1$/);
-        o.success({ statusCode: 409, data: { detail: "授权请求已过期，请重试" } });
-      } else {
-        assert.match(o.url, /\/grants\/grant-2$/);
-        ok(o, { status: "accepted" });
-      }
+    confirm: () => {
+      writes.push(o.data);
+      if (writes.length === 1) o.fail({ errMsg: "timeout" });
+      else ok(o, { id: "grant-one", status: "accepted" });
     },
   });
   const page = mount("personal", { kind: "notifications" });
   await page.instance.onShow();
   await page.instance.subscribe(dailyTap);
+  assert.match(notices.at(-1), /微信已允许，保存授权失败/);
+  assert.match(page.dom.textContent, /重试保存日报授权/);
   await page.instance.subscribe(dailyTap);
-  assert.deepEqual([prompts, prepared, writes], [1, 1, 2]);
-  assert.match(notices.at(-1), /已失效，请重新订阅/);
+  assert.equal(prompts, 1);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0], writes[1]);
   assert.doesNotMatch(page.dom.textContent, /重试保存日报授权/);
-  await page.instance.subscribe(dailyTap);
-  assert.deepEqual([prompts, prepared, writes], [2, 2, 3]);
+  assert.equal(store.has(storedReceipts()), false);
 });
 
 test("an accepted receipt is not restored for another account or another template", async (t) => {
   loggedIn();
   global.wx.requestSubscribeMessage = (o) => o.success({ "template-one": "accept" });
   t.after(() => delete global.wx.requestSubscribeMessage);
-  handler = (o) => notificationReplies(o, { prepare: () => o.fail({ errMsg: "timeout" }) });
+  handler = (o) => notificationReplies(o, { confirm: () => o.fail({ errMsg: "timeout" }) });
   const page = mount("personal", { kind: "notifications" });
   await page.instance.onShow();
   await page.instance.subscribe(dailyTap);
@@ -1010,6 +1013,117 @@ test("an accepted receipt is not restored for another account or another templat
     await reopened.instance.onShow();
     assert.doesNotMatch(reopened.dom.textContent, /重试保存日报授权/);
   }
+});
+
+test("switching accounts during the native prompt keeps acceptance with the original account", async (t) => {
+  loggedIn(notificationMember, "original");
+  const notices = [];
+  t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+  let prompt;
+  let prompts = 0;
+  global.wx.requestSubscribeMessage = (options) => { prompts++; prompt = options; };
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  const writes = [];
+  handler = (o) => notificationReplies(o, {
+    member: o.header.Cookie.endsWith("other") ? "other-member" : notificationMember,
+    confirm: () => {
+      writes.push([o.header.Cookie, o.data.receipt_id]);
+      ok(o, { id: "grant-one", status: "accepted" });
+    },
+  });
+  const original = mount("personal", { kind: "notifications" });
+  await original.instance.onShow();
+  const tapped = original.instance.subscribe(dailyTap);
+  assert.ok(prompt);
+  api.clearSession();
+  loggedIn("other-member", "other");
+  prompt.success({ "template-one": "accept" });
+  await tapped;
+  assert.deepEqual(writes, []);
+  assert.match(notices.at(-1), /回到原账号/);
+  const id = store.get(storedReceipts()).pending[0].receiptId;
+  const other = mount("personal", { kind: "notifications" });
+  await other.instance.onShow();
+  assert.deepEqual(writes, []);
+  assert.doesNotMatch(other.dom.textContent, /重试保存日报授权/);
+  api.clearSession();
+  loggedIn(notificationMember, "original");
+  await original.instance.onShow();
+  assert.equal(prompts, 1);
+  assert.deepEqual(writes, [["intel_session=original", id]]);
+  assert.deepEqual(store.get(storedReceipts()).pending, []);
+});
+
+test("auto-confirm uses legacy stored grant ID and keeps it on response loss", async (t) => {
+  loggedIn();
+  const legacyGrant = "1862201f-b03b-45ee-82d7-6dda80501b4e";
+  store.set(storedReceipts(), { daily: { templateId: "template-one", grantId: legacyGrant } });
+  global.wx.requestSubscribeMessage = () => assert.fail("should not prompt again");
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  const writes = [];
+  handler = (o) => notificationReplies(o, {
+    confirm: () => {
+      writes.push(o.data);
+      const stored = store.get(storedReceipts());
+      assert.equal(stored.version, 2);
+      assert.equal(stored.pending[0].receiptId, legacyGrant);
+      if (writes.length === 1) o.fail({ errMsg: "timeout" });
+      else ok(o, { id: legacyGrant, status: "reserved" });
+    },
+  });
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /重试保存日报授权/);
+  await page.instance.subscribe(dailyTap);
+  const confirmation = { kind: "daily", template_id: "template-one", receipt_id: legacyGrant, legacy_grant_id: legacyGrant };
+  assert.deepEqual(writes, [confirmation, confirmation]);
+  assert.doesNotMatch(page.dom.textContent, /重试保存日报授权/);
+});
+
+test("rapid taps share one native prompt; a later accept has a distinct receipt", async (t) => {
+  loggedIn();
+  const prompts = [];
+  global.wx.requestSubscribeMessage = (options) => prompts.push(options);
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  const writes = [];
+  handler = (o) => notificationReplies(o, {
+    confirm: () => { writes.push(o.data.receipt_id); ok(o, { id: `grant-${writes.length}`, status: "accepted" }); },
+  });
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  const first = page.instance.subscribe(dailyTap);
+  await page.instance.subscribe(dailyTap);
+  assert.equal(prompts.length, 1);
+  prompts[0].success({ "template-one": "accept" });
+  await first;
+  const next = page.instance.subscribe(dailyTap);
+  assert.equal(prompts.length, 2);
+  prompts[1].success({ "template-one": "accept" });
+  await next;
+  assert.equal(new Set(writes).size, 2);
+  for (const id of writes) assert.match(id, receiptPattern);
+});
+
+test("confirming one restored receipt does not remove other accepted receipts", async () => {
+  loggedIn();
+  const receipts = [
+    { kind: "daily", templateId: "template-one", receiptId: "1862201f-b03b-45ee-82d7-6dda80501b4e" },
+    { kind: "daily", templateId: "template-one", receiptId: "1862201f-b03b-45ee-82d7-6dda80501b4f" },
+  ];
+  store.set(storedReceipts(), { version: 2, pending: receipts });
+  const writes = [];
+  handler = (o) => notificationReplies(o, {
+    confirm: () => {
+      writes.push(o.data.receipt_id);
+      if (writes.length === 1) o.fail({ errMsg: "timeout" });
+      else ok(o, { id: o.data.receipt_id, status: "accepted" });
+    },
+  });
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  assert.deepEqual(writes, receipts.map((receipt) => receipt.receiptId));
+  assert.deepEqual(store.get(storedReceipts()).pending, receipts.slice(0, 1));
+  assert.match(page.dom.textContent, /重试保存日报授权/);
 });
 
 test("a failed WeChat login explains why no binding was submitted", async (t) => {
