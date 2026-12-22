@@ -345,8 +345,14 @@ def effective_lookback_days(config):
     return min(MORNING_FALLBACK_LOOKBACK_DAYS, days) if config.get("morning_fallback") else days
 
 
-def reserve_generation(db, *, morning_fallback=False, at=None):
-    limit = generation_limit(db, morning_fallback=morning_fallback)
+def daily_generation_source_is_recent(published, day):
+    from .digests import DAILY_SOURCE_MAX_AGE_DAYS
+
+    return 0 <= (day - published).days <= DAILY_SOURCE_MAX_AGE_DAYS
+
+
+def reserve_generation(db, *, morning_fallback=False, preserve_diversity_slot=False, at=None):
+    limit = generation_limit(db, morning_fallback=morning_fallback or preserve_diversity_slot)
     if not limit:
         return False
     day = (at or now()).astimezone(BEIJING).date()
@@ -372,7 +378,7 @@ def reserve_generation(db, *, morning_fallback=False, at=None):
     )
 
 
-def advance_item(db, item, plan, member, *, manual=False, event_owner=None):
+def advance_item(db, item, plan, member, *, manual=False, event_owner=None, preserve_diversity_slot=False):
     """Advance one item transactionally; return newly queued work for post-commit dispatch."""
     imports, generations = [], []
     at = now()
@@ -426,6 +432,12 @@ def advance_item(db, item, plan, member, *, manual=False, event_owner=None):
             item.status, item.reason = "needs_review", "列表与原文日期冲突或原文日期在未来，需人工核对"
         elif version.published_date < today - timedelta(days=effective_lookback_days(item.config)):
             item.status, item.reason = "skipped", "原文日期早于近期采集窗口"
+        elif (
+            not manual
+            and not fallback
+            and not daily_generation_source_is_recent(version.published_date, today)
+        ):
+            item.status, item.reason = "ready", "原文发布日期超过日报的 7 天范围，可人工选稿"
         elif not settings.generation_enabled:
             item.reason = "模型生成已暂停"
         else:
@@ -460,11 +472,18 @@ def advance_item(db, item, plan, member, *, manual=False, event_owner=None):
                         version, data, morning_fallback=fallback, morning_fallback_automatic=not manual
                     )
                     with db.begin_nested():
-                        if not manual and not reserve_generation(db, morning_fallback=bool(fallback), at=at):
+                        if not manual and not reserve_generation(
+                            db,
+                            morning_fallback=bool(fallback),
+                            preserve_diversity_slot=preserve_diversity_slot,
+                            at=at,
+                        ):
                             item.status, item.reason = (
                                 "budget_wait",
                                 "今日剩余生成名额留给普通稿，晨间补位不跨日"
                                 if fallback
+                                else "北京时间 04:00 前，最后一个自动生成名额优先用于其他栏目或发布机构"
+                                if preserve_diversity_slot
                                 else "已达到今日自动生成上限，等待下一个北京时间日期",
                             )
                         else:

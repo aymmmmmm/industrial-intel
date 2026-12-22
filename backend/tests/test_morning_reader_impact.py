@@ -8,7 +8,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from app import automatic_publication, digest_worker, digests, models, morning_supply, notifications, worker
+from app import auth, automatic_publication, digest_worker, digests, models, morning_supply, notifications, worker
 from app.config import settings
 from app.generation import MORNING_FALLBACK_LABEL
 from app.models import DigestIssue, DigestSchedule, Notification, NotificationGrant, PublicationPolicy
@@ -34,6 +34,7 @@ def timeline(parsed, monkeypatch):
 
     client, sessions, ids, _, evidence = parsed
     monkeypatch.setattr(models, "datetime", Clock)
+    monkeypatch.setattr(auth, "datetime", Clock)
     monkeypatch.setattr(settings, "session_hours", 72)
     monkeypatch.setattr(settings, "collection_enabled", True)
     monkeypatch.setattr(settings, "generation_enabled", True)

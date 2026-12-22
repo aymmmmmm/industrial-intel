@@ -14,6 +14,7 @@ from app.models import (
     DigestIssue,
     DigestTask,
     DigestSchedule,
+    Evidence,
     GenerationTask,
     Member,
     PublicationReview,
@@ -23,6 +24,18 @@ from app.models import (
 from test_automatic_publication import published, pass_article, enable  # noqa: F401
 from test_generation import output, request
 from test_publication import setup, create, AT
+
+
+def repair_issue(check, explanation):
+    evidence = check.source_snapshot["citations"][0]
+    return {
+        "severity": "warning",
+        "section": "reading",
+        "claim": check.source_snapshot["article"]["reading"]["lead"],
+        "explanation": explanation,
+        "suggested_change": explanation,
+        "evidence": [{key: evidence[key] for key in ("document_version_id", "block_id", "quote")}],
+    }
 
 
 def test_saved_article_replay_checks_frozen_request_and_is_idempotent(parsed, monkeypatch):
@@ -61,7 +74,7 @@ def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, m
     with sessions() as db:
         enable(db, AT - timedelta(days=1))
         check = pass_article(db, article["id"])
-        check.result = dict(check.result, issues=[{"explanation": "限定工况", "claim": "需限制"}])
+        check.result = dict(check.result, issues=[repair_issue(check, "限定工况")])
         db.commit()
         recovery.recover_articles(db)
         db.commit()
@@ -70,7 +83,12 @@ def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, m
         )
         assert task and "限定工况" in task.prompt
         candidate = db.get(RevisionCandidate, task.id)
-        candidate.content = deepcopy(check.source_snapshot["article"])
+        original = check.source_snapshot["article"]
+        changed = deepcopy(original)
+        changed["reading"]["lead"] = "转速匹配时识别了部分缺陷，但仍有漏检。"
+        changed["reading"]["blocks"][0]["text"] = "未经审核要求的改写"
+        changed["summary"]["reading"] = "未经审核要求的摘要改写"
+        candidate.content = changed
         task.status = "succeeded"
         db.commit()
         recovery.recover_articles(db)
@@ -78,6 +96,9 @@ def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, m
         obj = db.get(Article, article["id"])
         assert obj.status == "draft"
         assert candidate.applied_version == 2 and content.latest_version(db, obj).number == 2
+        expected = deepcopy(original)
+        expected["reading"]["lead"] = changed["reading"]["lead"]
+        assert content.latest_version(db, obj).content == expected
         assert db.get(
             ArticleVersion,
             db.scalar(
@@ -95,7 +116,7 @@ def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, m
 
         # A new independent check found a remaining issue in the revision we actually applied.
         fresh = pass_article(db, article["id"])
-        fresh.result = dict(fresh.result, issues=[{"explanation": "仍需区分模拟与现场数据"}])
+        fresh.result = dict(fresh.result, issues=[repair_issue(fresh, "仍需区分模拟与现场数据")])
         first_request = db.scalar(select(AuditEntry).where(AuditEntry.action == "article.repair_requested"))
         first_request.created_at = AT.replace(hour=9)
         db.commit()
@@ -119,7 +140,7 @@ def test_repair_respects_human_hold(parsed, monkeypatch):
     with sessions() as db:
         enable(db, AT - timedelta(days=1))
         check = pass_article(db, article["id"])
-        check.result = dict(check.result, issues=[{"explanation": "限定工况"}])
+        check.result = dict(check.result, issues=[repair_issue(check, "限定工况")])
         db.add(
             PublicationReview(
                 article_id=article["id"],
@@ -176,7 +197,7 @@ def test_daily_repair_budget_is_three_and_repeated_tick_is_idempotent(parsed, mo
         enable(db, AT - timedelta(days=1))
         for article in articles:
             check = pass_article(db, article["id"])
-            check.result = dict(check.result, issues=[{"explanation": "缺少样本限定"}])
+            check.result = dict(check.result, issues=[repair_issue(check, "缺少样本限定")])
         db.commit()
         recovery.recover_articles(db)
         db.commit()
@@ -200,7 +221,9 @@ def test_morning_repair_slots_wait_for_new_drafts_then_release(parsed, monkeypat
             aid = create(client, evidence, slug, approve=False)["id"]
             db.get(Article, aid).created_at = created
             check = pass_article(db, aid)
-            check.result = dict(check.result, relevance=relevance, issues=[{"explanation": slug}] * issues)
+            check.result = dict(
+                check.result, relevance=relevance, issues=[repair_issue(check, slug)] * issues
+            )
             db.commit()
             return aid
 
@@ -234,3 +257,55 @@ def test_morning_repair_slots_wait_for_new_drafts_then_release(parsed, monkeypat
         after_release = before_release if two_new_drafts else before_release | {second}
         assert requested() == after_release
         assert requested() == after_release
+
+
+def test_repair_only_uses_recent_sources_and_verified_reviews(parsed, monkeypatch):
+    client, sessions, evidence = setup(parsed)
+    valid = create(client, evidence, "fresh-review", age=7, approve=False)
+    stale = create(client, evidence, "old-source", age=8, approve=False)
+    outdated = create(client, evidence, "old-snapshot", approve=False)
+    invalid = create(client, evidence, "invalid-review-quote", approve=False)
+    in_progress = create(client, evidence, "review-running", approve=False)
+    monkeypatch.setattr(recovery, "now", lambda: AT.replace(hour=12))
+    with sessions() as db:
+        enable(db, AT - timedelta(days=1))
+        for article in (valid, stale, outdated, invalid, in_progress):
+            check = pass_article(db, article["id"])
+            issue = repair_issue(check, "限定工况")
+            if article is outdated:
+                check.source_snapshot = dict(check.source_snapshot, citations=[])
+            elif article is invalid:
+                issue["evidence"][0]["quote"] = "原文中不存在的摘录"
+            elif article is in_progress:
+                check.status = "processing"
+            check.result = dict(check.result, issues=[issue])
+        db.commit()
+        recovery.recover_articles(db)
+        db.commit()
+        requests = list(db.scalars(select(AuditEntry).where(AuditEntry.action == "article.repair_requested")))
+        assert [entry.target_id for entry in requests] == [valid["id"]]
+
+
+def test_repair_requires_a_meaningful_target_change_and_valid_excerpts(parsed):
+    client, sessions, evidence = setup(parsed)
+    article = create(client, evidence, "targeted-repair", approve=False)
+    with sessions() as db:
+        check = pass_article(db, article["id"])
+        source = check.source_snapshot
+        original = source["article"]
+        proposal = deepcopy(original)
+        paragraph = proposal["reading"]["blocks"][0]
+        source_quote = source["citations"][0]
+        duplicate = Evidence(
+            **{key: value for key, value in source_quote.items() if key != "id"},
+            created_by=check.requested_by,
+        )
+        db.add(duplicate)
+        db.flush()
+        paragraph["evidence_ids"] = [duplicate.id]
+        proposal["summary"]["reading"] = "没有在审核中提出的修改。"
+        targets = [("reading", "blocks", 0)]
+        assert recovery.repaired_body(db, original, proposal, source, targets) is None
+        duplicate.quote = "无法在原文中找到的句子"
+        with pytest.raises(GenerationFailure, match="连续摘录"):
+            recovery.repaired_body(db, original, proposal, source, targets)

@@ -185,7 +185,7 @@ def test_daily_budget_covers_publishers_and_prefers_newer_originals(pipeline, mo
     with sessions() as db:
         assert [
             item.status for item in db.scalars(select(CollectionItem).order_by(CollectionItem.title))
-        ] == ["budget_wait", "budget_wait", "generating", "generating"]
+        ] == ["ready", "budget_wait", "generating", "generating"]
         assert db.get(CollectionBudget, today).reserved == 2
 
 

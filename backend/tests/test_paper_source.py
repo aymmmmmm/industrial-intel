@@ -152,6 +152,33 @@ def test_evidence_alignment_restores_only_exact_words_and_unique_source():
     assert evidence.block_id == "missing"
 
 
+@pytest.mark.parametrize(
+    "kind, text, block_id, expected",
+    [
+        ("paragraph", "See Appendix H .", "block-1", "See Appendix H ."),
+        ("paragraph", "See Appendix H\n. For more detail, read the report.", "block-1", "See Appendix H\n."),
+        ("paragraph", "See Appendix H .5", "block-1", None),
+        ("paragraph", "see Appendix H .", "block-1", None),
+        ("paragraph", "See Appendix (H) .", "block-1", None),
+        ("paragraph", "See Appendix H . See Appendix H .", "block-1", None),
+        ("paragraph", "See Appendix H .", "missing", None),
+        ("table", "See Appendix H .", "block-1", None),
+    ],
+)
+def test_evidence_alignment_restores_only_unique_paragraph_sentence_ending(kind, text, block_id, expected):
+    from app.generation import align_evidence, GeneratedEvidence
+
+    evidence = GeneratedEvidence(
+        key="e1", block_id=block_id, quote="See Appendix H.", claim="原文事实", conditions=""
+    )
+    align_evidence(evidence, {"block-1": {"kind": kind, "text": text}})
+    assert evidence.block_id == block_id
+    if expected:
+        assert evidence.quote == expected and evidence.quote in text
+    else:
+        assert evidence.quote == "See Appendix H." and evidence.quote not in text
+
+
 def test_phm_public_pdf_fulltext_and_metadata():
     stream = BytesIO()
     pdf = canvas.Canvas(stream)

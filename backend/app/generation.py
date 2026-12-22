@@ -300,6 +300,19 @@ def align_evidence(evidence, blocks):
             restored.append((key, span))
     if len(restored) == 1:
         evidence.block_id, evidence.quote = restored[0]
+        return
+    if (
+        not restored
+        and block
+        and block.get("kind") == "paragraph"
+        and len(words[-1]) > 1
+        and words[-1].endswith(".")
+    ):
+        sentence_words = [*words[:-1], words[-1].removesuffix(".")]
+        with_spaced_period = re.compile(r"\s+".join(map(re.escape, sentence_words)) + r"\s+\.(?=\s|$)")
+        match = with_spaced_period.search(block["text"])
+        if match and not with_spaced_period.search(block["text"], match.start() + 1):
+            evidence.quote = match.group()
 
 
 def validate_result(raw, source, *, omit_unused_evidence=False):

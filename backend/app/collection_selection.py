@@ -22,6 +22,7 @@ from .models import (
 from .schemas import ArticleCreate
 
 BEIJING = ZoneInfo("Asia/Shanghai")
+DIVERSITY_SLOT_RELEASE = time(4)
 READY_STATES = ("importing", "ready", "budget_wait", "failed")
 SPECIALIZED_APPLICATION = re.compile(
     r"\b(icu|clinical|patient|epilepsy|ecg|stock market|financial market|court cases|"
@@ -172,7 +173,11 @@ def available(db, at, *, historical=False):
         if collection.morning_fallback_hold(config, at, check_enabled=not historical):
             continue
         lookback = collection.effective_lookback_days(config)
-        if (listed and listed != published) or published < today - timedelta(days=lookback):
+        if (
+            (listed and listed != published)
+            or published < today - timedelta(days=lookback)
+            or not collection.daily_generation_source_is_recent(published, today)
+        ):
             continue
         result.append(
             Candidate(
@@ -190,22 +195,25 @@ def available(db, at, *, historical=False):
     return result
 
 
-def priority(candidate, day, categories, publishers, recent):
-    days_left = (candidate.published - day).days + candidate.lookback
-    waited = (day - candidate.created.astimezone(BEIJING).date()).days
-    long_wait = waited >= max(1, candidate.lookback // 2)
+def priority(candidate, categories, publishers, recent):
     return (
         candidate.relevance != "direct",
         categories[candidate.category],
-        recent[candidate.category] > 0,
         publishers[candidate.publisher],
-        days_left > 2,
-        days_left if days_left <= 2 else 0,
-        not long_wait,
-        -waited if long_wait else 0,
+        recent[candidate.category] > 0,
         -candidate.published.toordinal(),
         candidate.created,
         candidate.id,
+    )
+
+
+def preserve_diversity_slot(candidate, at, history, daily_limit):
+    if not candidate or daily_limit <= 1 or at.astimezone(BEIJING).time() >= DIVERSITY_SLOT_RELEASE:
+        return False
+    if not history.by_category or (len(history.by_category) > 1 and len(history.by_publisher) > 1):
+        return False
+    return candidate.relevance != "direct" or (
+        candidate.category in history.by_category and candidate.publisher in history.by_publisher
     )
 
 
@@ -214,8 +222,9 @@ def ranked_candidates(candidates, at, history, *, limit=None):
     pending = [c for c in candidates if not any(k in history.event_owners for k in c.event_keys)]
     categories, publishers = history.by_category.copy(), history.by_publisher.copy()
     day = at.astimezone(BEIJING).date()
+    pending = [c for c in pending if collection.daily_generation_source_is_recent(c.published, day)]
     while pending and (limit is None or limit > 0):
-        pick = min(pending, key=lambda c: priority(c, day, categories, publishers, history.publications))
+        pick = min(pending, key=lambda c: priority(c, categories, publishers, history.publications))
         yield pick
         used = set(pick.event_keys)
         pending = [c for c in pending if used.isdisjoint(c.event_keys)]

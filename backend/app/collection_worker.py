@@ -174,6 +174,7 @@ def reconcile():
         at = now()
         history = selection.selection_history(db, at)
         candidates = {c.id: c for c in selection.available(db, at)}
+        daily_limit = collection.daily_limit(db)
         counts = {}
         for item in prioritized_items(db, at, history, candidates):
             plan = db.get(CollectionPlan, item.plan_id)
@@ -205,7 +206,14 @@ def reconcile():
                         else None
                     )
                     new_imports, new_generations = collection.advance_item(
-                        db, item, plan, member, event_owner=owner
+                        db,
+                        item,
+                        plan,
+                        member,
+                        event_owner=owner,
+                        preserve_diversity_slot=selection.preserve_diversity_slot(
+                            candidate, at, history, daily_limit
+                        ),
                     )
                 if candidate and item.generation_id:
                     for key in candidate.event_keys:

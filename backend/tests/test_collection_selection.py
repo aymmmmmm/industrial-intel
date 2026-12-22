@@ -1,6 +1,7 @@
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+import pytest
 from sqlalchemy import func, select
 
 from app import collection_worker, discovery, discovery_official, collection_selection as selection
@@ -10,7 +11,9 @@ from app.models import (
     CollectionPlan,
     DiscoveryCandidate,
     DiscoverySearch,
+    DocumentVersion,
     GenerationTask,
+    ImportTask,
     now,
 )
 from test_collection import discover, import_items, pipeline  # noqa: F401
@@ -32,22 +35,68 @@ def example(
     )
 
 
-def test_direct_coverage_expiry_and_borrowed_slots():
+def test_direct_coverage_freshness_and_borrowed_slots():
     pool = [
         example("clinical", title="Time series in clinical care"),
         example("fresh"),
-        example("waiting", age=16, waited=16),
-        example("last-day", age=30),
+        example("at-cutoff", age=7),
+        example("expired", age=8),
         example("agent", "agent", "new vendor", "Device agent v2"),
         example("platform", "platform", "news", "Product update"),
     ]
     history = selection.History(publications=Counter({"platform": 5, "timeseries": 4}))
     chosen = [r.id for r in selection.ranked_candidates(pool, now(), history, limit=6)]
     assert chosen[0] == "agent"
-    assert set(chosen[:3]) == {"agent", "last-day", "platform"}
-    assert chosen.index("last-day") < chosen.index("waiting") < chosen.index("fresh")
+    assert set(chosen[:3]) == {"agent", "fresh", "platform"}
+    assert chosen.index("fresh") < chosen.index("at-cutoff")
+    assert "expired" not in chosen
     assert chosen[-1] == "clinical"
     assert list(selection.ranked_candidates([], now(), history, limit=6)) == []
+
+
+@pytest.mark.parametrize("alternate_source", [False, True])
+def test_reconcile_releases_last_slot(pipeline, monkeypatch, alternate_source):  # noqa: F811
+    _, sessions, _, _ = pipeline
+    discover(pipeline, monkeypatch, ("a", "b", "c", "d"))
+    collection_worker.reconcile()
+    import_items(pipeline, monkeypatch, unique=True)
+    day = now().astimezone(selection.BEIJING).date()
+    midnight = datetime.combine(day, datetime.min.time(), selection.BEIJING)
+    with sessions() as db:
+        items = db.scalars(select(CollectionItem).order_by(CollectionItem.title)).all()
+        for item in items:
+            item.created_at = midnight - timedelta(days=1)
+            item.listed_date = None
+        older = db.get(DocumentVersion, db.get(ImportTask, items[-1].import_id).version_id)
+        older.published_date = day - timedelta(days=8)
+        late_import = db.get(ImportTask, items[-2].import_id)
+        late_import.status = "processing"
+        late_id = late_import.id
+        db.commit()
+    at = midnight + timedelta(minutes=1)
+    monkeypatch.setattr(collection_worker, "now", lambda: at)
+    monkeypatch.setattr(selection.collection, "now", lambda: at)
+    monkeypatch.setattr("app.config.settings.collection_daily_generation_limit", 2)
+    collection_worker.reconcile()
+    with sessions() as db:
+        assert db.get(CollectionBudget, day).reserved == 1
+        states = {item.status: item.reason for item in db.scalars(select(CollectionItem))}
+        assert "04:00" in states["budget_wait"]
+        assert "7 天范围" in states["ready"]
+        db.scalar(select(GenerationTask)).created_at = at
+        if alternate_source:
+            db.get(ImportTask, late_id).status = "succeeded"
+            late_candidate = db.scalar(select(CollectionItem).where(CollectionItem.import_id == late_id))
+            late_candidate.config = {**late_candidate.config, "publisher": "正式机构", "category": "agent"}
+        db.commit()
+    at = midnight + timedelta(hours=2, minutes=35) if alternate_source else midnight + timedelta(hours=4)
+    collection_worker.reconcile()
+    with sessions() as db:
+        assert db.get(CollectionBudget, day).reserved == 2
+        drafts = db.scalars(select(CollectionItem).where(CollectionItem.status == "generating")).all()
+        assert len(drafts) == 2
+        assert any(item.import_id == late_id for item in drafts) == alternate_source
+        assert db.scalar(select(func.count()).select_from(GenerationTask)) == 2
 
 
 def test_parallel_arxiv_links_spend_only_one_slot(pipeline, monkeypatch):  # noqa: F811
