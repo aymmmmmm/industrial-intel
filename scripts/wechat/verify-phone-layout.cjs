@@ -6,66 +6,9 @@ const { connect } = require("./cdp.cjs");
 const r = require("node:path").resolve(__dirname, "../.."),
   expected = Number(process.argv[2]),
   out = r + "/artifacts/release-readiness/phone-" + expected;
-const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const { pause, simulator } = require("./simulator.cjs");
 let app;
-async function ev(c, expression) {
-  const v = await c.call("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (v.exceptionDetails)
-    throw Error(
-      JSON.stringify({
-        description: v.exceptionDetails.exception?.description,
-        preview: v.exceptionDetails.exception?.preview?.properties?.filter(
-          (x) => ["errMsg", "message"].includes(x.name),
-        ),
-      }),
-    );
-  return v.result.value;
-}
-async function state() {
-  return JSON.parse(
-    await ev(
-      app,
-      `JSON.stringify((()=>{const p=typeof getCurrentPages === "function" ? getCurrentPages().at(-1) : null;return {route:p?.route||"",data:p?.data||{}}})())`,
-    ),
-  );
-}
-async function until(fn) {
-  for (let i = 0; i < 80; i++) {
-    if (await fn()) return;
-    await pause(250);
-  }
-  throw Error("native wait timed out");
-}
-async function view() {
-  const s = await state();
-  return connect((t) => t.url.includes("/__pageframe__/" + s.route));
-}
-async function click(text) {
-  const v = await view();
-  try {
-    const rect = await ev(
-      v,
-      `(()=>{const e=[...document.querySelectorAll('wx-button')].find(e=>e.textContent.trim()===${JSON.stringify(text)});if(!e)throw Error('button missing');e.scrollIntoView({block:'center'});return JSON.stringify(e.getBoundingClientRect().toJSON());})()`,
-    );
-    await pause(200);
-    const b = JSON.parse(rect);
-    for (const type of ["mousePressed", "mouseReleased"])
-      await v.call("Input.dispatchMouseEvent", {
-        type,
-        x: b.x + b.width / 2,
-        y: b.y + b.height / 2,
-        button: "left",
-        clickCount: 1,
-      });
-  } finally {
-    v.close();
-  }
-  await pause(250);
-}
+const { ev, state, until, view, click } = simulator(() => app);
 (async () => {
   assert.ok(
     [375, 390, 430].includes(expected),
@@ -207,15 +150,19 @@ async function click(text) {
   await click("退出登录");
   await until(async () => (await state()).data.authRequired);
   await navigate("article/index?id=" + articleId);
-  assert.equal((await state()).data.authRequired, true);
-  await snap("shared-link-login-required");
-  await click("登录");
+  const guestArticle = await state();
+  assert.equal(guestArticle.data.authRequired, false);
+  assert.equal(guestArticle.data.id, articleId);
+  assert.ok(guestArticle.data.value);
+  await snap("shared-link-guest-readable");
+  await click("收藏");
+  await until(async () => (await state()).route === "pages/login/index");
   await login();
   const returned = await state();
   assert.equal(returned.route, "pages/article/index");
   assert.equal(returned.data.id, articleId);
   assert.ok(returned.data.value);
-  checks.push({ name: "protected-article-login-return", passed: true });
+  checks.push({ name: "guest-article-and-favorite-login-return", passed: true });
   fs.writeFileSync(
     out + "/result.json",
     JSON.stringify(

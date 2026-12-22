@@ -261,7 +261,7 @@ async function checked(label) {
   assert.ok((await state()).data.total >= 2);
   await back("me");
   await checked("我的收藏、专题关注与阅读记录");
-  await button("通知偏好", true);
+  await button("通知与订阅", true);
   await ready("personal");
   const pref = (await state()).data.prefs.weekly;
   await clickSelector("wx-switch", 2);
@@ -282,8 +282,11 @@ async function checked(label) {
     return s.data.authRequired || s.route === "pages/login/index";
   }, "logout");
   await tab("今日", "today");
+  await button("每日摘要");
+  await until(async () => !!(await state()).data.daily, "guest daily digest");
+  assert.equal((await state()).data.authRequired, false);
+  await tab("我的", "me");
   assert.equal((await state()).data.authRequired, true);
-  assert.equal((await state()).data.daily, null);
   await button("登录");
   await ready("login");
   const cred = JSON.parse(
@@ -295,12 +298,13 @@ async function checked(label) {
   await input(0, cred.username);
   await input(1, cred.password);
   await button("登录");
-  await ready("today");
+  await ready("me");
+  await tab("今日", "today");
   assert.equal((await state()).data.overview.total, 3);
   await tab("我的", "me");
   assert.equal((await state()).data.overview.favorites, 1);
   assert.equal((await state()).data.overview.follows, 1);
-  await checked("退出后内容清空、重新登录后收藏关注保留");
+  await checked("退出后可读日报，个人页需登录，重新登录后收藏关注保留");
   await tab("今日", "today");
   await button("每日摘要");
   await snap("today");
