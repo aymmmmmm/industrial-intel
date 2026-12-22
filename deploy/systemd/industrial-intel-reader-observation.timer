@@ -2,6 +2,10 @@
 Description=Ten weekdays of reading observations, Beijing time
 
 [Timer]
+OnCalendar=Mon..Fri 2026-11-27..30 06:50 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-12-01..08 06:50 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-11-27..30 07:14 Asia/Shanghai
+OnCalendar=Mon..Fri 2026-12-01..08 07:14 Asia/Shanghai
 OnCalendar=Mon..Fri 2026-11-25..30 08:45 Asia/Shanghai
 OnCalendar=Mon..Fri 2026-12-01..08 08:45 Asia/Shanghai
 OnCalendar=Mon..Fri 2026-11-25..30 20:05 Asia/Shanghai

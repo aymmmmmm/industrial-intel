@@ -52,6 +52,16 @@ type Plans = {
   daily_generation_limit: number;
   model: string;
   reasoning_effort: string;
+  morning_supply?: {
+    enabled: boolean;
+    today: string;
+    latest: {
+      day: string;
+      message: string;
+      title: string | null;
+      created_at: string;
+    } | null;
+  };
   items: Plan[];
 };
 const labels: Record<string, string> = {
@@ -128,6 +138,8 @@ export function CollectionPanel({
   useEffect(() => {
     void act(async () => {});
   }, [selected, offset]);
+  const morningSupply = plans?.morning_supply;
+  const latestSupply = morningSupply?.latest;
   return (
     <>
       <div className="page-title">
@@ -147,6 +159,29 @@ export function CollectionPanel({
           自动生成每天最多 {plans.daily_generation_limit} 篇 · 北京时间 ·{" "}
           {plans.model} / {plans.reasoning_effort}
         </p>
+      )}
+      {plans && morningSupply && (
+        <section className="card" aria-label="晨报供稿补位">
+          <h2>晨报供稿补位</h2>
+          {!morningSupply.enabled && <p>当前未启用</p>}
+          {morningSupply.enabled && !plans.enabled && (
+            <p>补位已启用，固定采集已暂停</p>
+          )}
+          {morningSupply.enabled &&
+            plans.enabled &&
+            latestSupply?.day !== morningSupply.today && (
+              <p>{morningSupply.today} 暂无检查记录</p>
+            )}
+          {latestSupply && (
+            <>
+              <p>{latestSupply.message}</p>
+              {latestSupply.title && <p>补位候选 · {latestSupply.title}</p>}
+              <small className="muted">
+                最近检查 · {time(latestSupply.created_at)}（北京时间）
+              </small>
+            </>
+          )}
+        </section>
       )}
       {limits && (
         <section className="card" aria-label="生成上限">

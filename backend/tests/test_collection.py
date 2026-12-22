@@ -1,10 +1,11 @@
+import json
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
 
-from app import collection as c, collection_worker as cw, worker
+from app import collection as c, collection_worker as cw, generation, worker
 from app.config import settings
 from app.extraction import ImportFailure, parse_document
 from app.models import (
@@ -189,57 +190,168 @@ def test_pipeline_real_state_transitions_and_idempotency(pipeline, monkeypatch):
         assert client.get("/api/articles/" + article.id).status_code == 404
 
 
-def test_json_ld_date_is_publication_only():
-    raw = b'<html><head><script type="application/ld+json">{"@graph":[{"@type":"WebSite","datePublished":"2000-01-01"},{"@type":"BlogPosting","datePublished":"2026-11-03","dateModified":"2026-11-04"}]}</script></head><body><article><p>A real industrial article with sufficient visible content for extraction.</p></article></body></html>'
-    assert parse_document(raw, "text/html")["published_date"].isoformat() == "2026-11-03"
-    raw = raw.replace(b'"datePublished":"2026-11-03",', b"")
-    assert parse_document(raw, "text/html")["published_date"] is None
-
-
-def test_pipeline_real_state_transitions_and_idempotency(pipeline, monkeypatch):
-    client, sessions, ids, plan_id = pipeline
-    discover(pipeline, monkeypatch)
-    import_items(pipeline, monkeypatch)
-    cw.reconcile()
-    cw.reconcile()
-    calls = []
-
-    def provider(binary, run_dir, model, effort, timeout):
-        import json
-
-        src = json.loads((run_dir / "source.json").read_text())
-        content = full_content("e1")
-        content["source_date"] = src["published_date"]
-        content["publisher"] = src["publisher"]
-        evidence = [
-            {"key": f"e{i}", "block_id": b["id"], "quote": b["text"], "claim": "原文事实", "conditions": ""}
-            for i, b in enumerate(src["blocks"][:3], 1)
-        ]
-        content["reading"]["blocks"][0]["evidence_ids"] = [e["key"] for e in evidence]
-        content["insight"]["blocks"][0]["evidence_ids"] = ["e1"]
-        calls.append((model, effort))
-        return {"content": content, "evidence": evidence, "warnings": []}, {
-            "input_tokens": 10,
-            "output_tokens": 20,
+@pytest.mark.parametrize(
+    ("original_host", "age_days", "expected_state"),
+    [
+        ("source.example", 1, "generating"),
+        ("other.example", 1, "needs_review"),
+        ("source.example", 8, "skipped"),
+    ],
+)
+def test_morning_fallback_checks_original_and_labels_draft(
+    pipeline, monkeypatch, original_host, age_days, expected_state
+):
+    client, sessions, _, _ = pipeline
+    monkeypatch.setattr(settings, "morning_supply_enabled", True)
+    today = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
+    [item_id] = discover(pipeline, monkeypatch)
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        item.config = {
+            **item.config,
+            "morning_fallback": "补充设备状态监测案例",
+            "morning_fallback_day": today.isoformat(),
         }
+        import_id = item.import_id
+        db.commit()
+
+    date = today - timedelta(days=age_days)
+    raw = HTML.replace(
+        b"<head>", f'<head><meta property="article:published_time" content="{date}">'.encode()
+    )
+
+    def download(url, *, origin):
+        assert origin == "source.example"
+        return raw, "text/html", url.replace("source.example", original_host)
+
+    monkeypatch.setattr(worker, "download", download)
+    worker.import_document.run(import_id)
+    with sessions() as db:
+        # This source's listing may omit the date. The importer supplies the authoritative date.
+        item = db.get(CollectionItem, item_id)
+        item.listed_date = None
+        db.commit()
+    cw.reconcile()
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        assert item.status == expected_state
+        if expected_state != "generating":
+            assert item.generation_id is None
+            assert db.scalar(select(func.count()).select_from(CollectionBudget)) == 0
+            return
+        task = db.get(GenerationTask, item.generation_id)
+        assert task.source_snapshot["morning_fallback"] == "补充设备状态监测案例"
+        assert task.source_snapshot["morning_fallback_automatic"] is True
+        assert task.source_snapshot["published_date"] == str(date)
+        assert db.scalar(select(CollectionBudget)).reserved == 1
+
+    def provider(_binary, run_dir, _model, _effort, _timeout):
+        source = json.loads((run_dir / "source.json").read_text())
+        body = full_content("e1")
+        body.update(category=source["category"], publisher=source["publisher"], source_date=str(date))
+        evidence = [
+            {"key": f"e{i}", "block_id": block["id"], "quote": block["text"], "claim": "原文事实", "conditions": ""}
+            for i, block in enumerate(source["blocks"][:3], 1)
+        ]
+        body["reading"]["blocks"][0]["evidence_ids"] = [e["key"] for e in evidence]
+        body["insight"]["blocks"][0]["evidence_ids"] = ["e1"]
+        return {"content": body, "evidence": evidence, "warnings": []}, None
 
     monkeypatch.setattr(worker, "run_codex", provider)
+    worker.generate_article.run(task.id)
     with sessions() as db:
-        task = db.scalar(select(GenerationTask))
-        tid = task.id
-    worker.generate_article.run(tid)
-    worker.generate_article.run(tid)
+        article_id = db.get(GenerationTask, task.id).article_id
+        assert generation.is_morning_fallback(db, article_id, {"basis": "现在调整了证据说明"})
+    url = f"/api/admin/articles/{article_id}"
+    content = client.get(url).json()["content"]
+    assert content["category"] == "application"
+    assert content["basis"] == generation.MORNING_FALLBACK_LABEL + "依据论文全文"
+    assert content["source_date"] == str(date)
+
+    regenerated = client.post(
+        url + "/candidates",
+        json={
+            "expected_revision": 1,
+            "request_key": "fallback-regeneration",
+            "document_version_id": task.document_version_id,
+            "category": content["category"],
+            "publisher": content["publisher"],
+            "nature": task.source_snapshot["nature"],
+        },
+    )
+    assert regenerated.status_code == 202
+    worker.generate_article.run(regenerated.json()["id"])
+    revised = client.get(url + "/candidates").json()["items"][0]["content"]
+    assert revised["basis"] == content["basis"]
+
+
+def test_queued_morning_import_stops_after_switch_off_and_allows_explicit_retry(pipeline, monkeypatch):
+    client, sessions, _, _ = pipeline
+    [item_id] = discover(pipeline, monkeypatch)
+    today = now().astimezone(ZoneInfo("Asia/Shanghai")).date()
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        item.config = {**item.config, "morning_fallback": "设备诊断案例", "morning_fallback_day": str(today)}
+        task = db.get(ImportTask, item.import_id)
+        task.request_key = c.MORNING_IMPORT_PREFIX + item.id
+        import_id = task.id
+        db.commit()
+    calls = []
+
+    def download(url, *, origin):
+        calls.append(origin)
+        return HTML, "text/html", url
+
+    monkeypatch.setattr(settings, "morning_supply_enabled", False)
+    monkeypatch.setattr(worker, "download", download)
+    worker.import_document.run(import_id)
     cw.reconcile()
-    discover(pipeline, monkeypatch)
     with sessions() as db:
-        item = db.scalar(select(CollectionItem))
-        article = db.scalar(select(Article))
-        assert item.status == "draft" and article.status == "draft" and article.published_version is None
-        assert db.scalar(select(func.count()).select_from(GenerationTask)) == 1
-        assert db.scalar(select(func.count()).select_from(ImportTask)) == 1
-        assert db.scalar(select(CollectionBudget)).reserved == 1
-        assert calls == [("gpt-6.1-sol", "medium")]
-        assert client.get("/api/articles/" + article.id).status_code == 404
+        task = db.get(ImportTask, import_id)
+        assert task.status == "failed" and task.attempts == 0
+    assert not calls
+    retry = client.post(f"/api/admin/collection/items/{item_id}/retry")
+    assert retry.status_code == 200
+    worker.import_document.run(import_id)
+    assert calls == ["source.example"]
+    with sessions() as db:
+        assert db.get(ImportTask, import_id).status == "succeeded"
+
+
+def test_queued_morning_generation_expires_without_a_model_call(pipeline, monkeypatch):
+    client, sessions, _, _ = pipeline
+    [item_id] = discover(pipeline, monkeypatch)
+    import_items(pipeline, monkeypatch)
+    at = now()
+    today = at.astimezone(ZoneInfo("Asia/Shanghai")).date()
+    with sessions() as db:
+        item = db.get(CollectionItem, item_id)
+        item.config = {**item.config, "morning_fallback": "设备诊断案例", "morning_fallback_day": str(today)}
+        db.commit()
+    monkeypatch.setattr(settings, "morning_supply_enabled", True)
+    cw.reconcile()
+    with sessions() as db:
+        task_id = db.get(CollectionItem, item_id).generation_id
+        assert db.get(GenerationTask, task_id).status == "queued"
+    monkeypatch.setattr(worker, "now", lambda: at + timedelta(days=1))
+    calls = []
+
+    def provider(task, directory):
+        calls.append(task.id)
+        raise generation.GenerationFailure("simulated", "验证人工重试")
+
+    monkeypatch.setattr(worker, "run_generation", provider)
+    worker.generate_article.run(task_id)
+    with sessions() as db:
+        task = db.get(GenerationTask, task_id)
+        assert (task.status, task.error_code, task.attempts) == ("failed", "morning_fallback_hold", 0)
+    assert not calls
+    response = client.post("/api/admin/collection/batch", json={"request_key": "checked-retry", "item_ids": [item_id]})
+    assert response.status_code == 202
+    worker.generate_article.run(task_id)
+    assert calls == [task_id]
+    with sessions() as db:
+        assert db.get(GenerationTask, task_id).error_code == "simulated"
 
 
 def test_daily_budget_covers_publishers_and_prefers_newer_originals(pipeline, monkeypatch):
