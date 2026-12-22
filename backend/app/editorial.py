@@ -5,7 +5,7 @@ import hashlib
 from .config import PROJECT_ROOT
 
 SKILL_ROOT = PROJECT_ROOT / "skills/industrial-intel-editor"
-SKILL_VERSION = "0.2.1"
+SKILL_VERSION = "0.2.2"
 REFERENCES = {
     "analytics": "products.md",
     "platform": "products.md",

@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 
 from .codex_provider import GenerationFailure
@@ -302,7 +302,7 @@ def align_evidence(evidence, blocks):
         evidence.block_id, evidence.quote = restored[0]
 
 
-def validate_result(raw, source):
+def validate_result(raw, source, *, omit_unused_evidence=False):
     result = GeneratedArticle.model_validate(raw)
     content = result.content.model_dump(mode="json")
     if (
@@ -327,15 +327,54 @@ def validate_result(raw, source):
             raise GenerationFailure("invalid_quote", "证据摘录与指定原文块不一致，未保存文章")
     refs = set(referenced_ids(content))
     if refs != set(keys):
-        raise GenerationFailure("invalid_reference", "正文引用与生成证据不匹配")
+        if not omit_unused_evidence or refs.difference(keys):
+            raise GenerationFailure("invalid_reference", "正文引用与生成证据不匹配")
+        try:
+            result = GeneratedArticle.model_validate(
+                {
+                    "content": result.content,
+                    "evidence": [evidence for evidence in result.evidence if evidence.key in refs],
+                    "warnings": result.warnings,
+                }
+            )
+        except ValidationError:
+            raise GenerationFailure("invalid_reference", "保留被引用的证据后，证据数量不足") from None
     for section in ("reading", "insight"):
         if any(not b["evidence_ids"] for b in content[section]["blocks"]):
             raise GenerationFailure("missing_reference", "生成正文缺少原文依据")
     return result
 
 
+def validate_for_save(raw, source):
+    try:
+        return validate_result(raw, source), {}, None
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False, include_context=False)
+        diagram_fields = {
+            ("content", "reading", "diagram"),
+            ("content", "insight", "diagram"),
+        }
+        if len(errors) != 1 or errors[0]["type"] != "value_error" or errors[0]["loc"] not in diagram_fields:
+            raise
+        section = errors[0]["loc"][1]
+        body = raw["content"]
+        without_diagram = {**raw, "content": {**body, section: {**body[section], "diagram": None}}}
+        return (
+            validate_result(without_diagram, source),
+            {"omitted_diagram": section},
+            "可选图解未通过结构检查，已省略；正文和引用通过格式与出处检查。",
+        )
+    except GenerationFailure as exc:
+        if exc.code != "invalid_reference":
+            raise
+        result = validate_result(raw, source, omit_unused_evidence=True)
+        retained = {evidence.key for evidence in result.evidence}
+        omitted = [evidence["key"] for evidence in raw["evidence"] if evidence["key"] not in retained]
+        return result, {"omitted_evidence_keys": omitted}, "已移除未被正文或图解引用的证据。"
+
+
 def save_draft(db, task, raw, member):
-    result = validate_result(raw, task.source_snapshot)
+    result, recovery, recovery_warning = validate_for_save(raw, task.source_snapshot)
     content = result.content.model_dump(mode="json")
     if task.source_snapshot.get("morning_fallback"):
         basis = content["basis"].strip().removeprefix(MORNING_FALLBACK_LABEL).strip()
@@ -366,6 +405,9 @@ def save_draft(db, task, raw, member):
     if checks["errors"]:
         raise GenerationFailure("invalid_article", "；".join(checks["errors"]))
     checks["warnings"] = list(dict.fromkeys(checks["warnings"] + result.warnings))
+    if recovery:
+        checks["local_recovery"] = recovery
+        checks["warnings"].append(recovery_warning)
     checks["semantic_reviewed"] = False
     originals = {e["key"]: e for e in raw["evidence"]}
     checks["evidence_alignment"] = [
@@ -406,13 +448,13 @@ def prompt_hash(prompt):
 
 
 def morning_fallback_reason(db, article_id):
-    source_marker = GenerationTask.source_snapshot["morning_fallback"].as_string()
-    return db.scalar(
-        select(source_marker)
-        .where(GenerationTask.article_id == article_id, source_marker.is_not(None))
+    # Legacy PDF text can contain escaped NULs. Decode the JSON without PostgreSQL's text extraction.
+    sources = db.scalars(
+        select(GenerationTask.source_snapshot)
+        .where(GenerationTask.article_id == article_id)
         .order_by(GenerationTask.created_at, GenerationTask.id)
-        .limit(1)
     )
+    return next((source["morning_fallback"] for source in sources if source.get("morning_fallback")), None)
 
 
 def is_morning_fallback(db, article_id, content):

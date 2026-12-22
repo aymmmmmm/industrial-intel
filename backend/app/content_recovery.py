@@ -1,5 +1,6 @@
 """Repair checked draft problems through bounded revisions and a fresh source review."""
 
+import json
 from datetime import date, time
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from . import content, generation, publication
 from .automatic_publication import citations, enabled_policy
 from .codex_provider import GenerationFailure
+from .config import settings
 from .models import (
     Article,
     ArticleVersion,
@@ -21,6 +23,56 @@ from .models import (
     RevisionCandidate,
     now,
 )
+
+
+def replay_saved_article(db, task_id):
+    """Save a failed task's locally repairable output through normal draft validation."""
+    task = db.scalar(select(GenerationTask).where(GenerationTask.id == task_id).with_for_update())
+    if task and task.status == "succeeded" and (task.validation or {}).get("saved_output_replayed"):
+        return db.get(Article, task.article_id)
+    if not task or task.status != "failed" or task.error_code not in {"invalid_reference", "invalid_schema"}:
+        raise GenerationFailure("not_replayable", "此生成任务没有可重验的保存失败记录")
+    member = db.get(Member, task.requested_by)
+    if not member or not member.active or member.role != "admin" or task.attempts < 1:
+        raise GenerationFailure("not_replayable", "原提交人或生成尝试记录无效")
+
+    directory = settings.data_dir / "generations" / task.id / str(task.attempts)
+    try:
+        request = json.loads((directory / "request.json").read_text())
+        source = json.loads((directory / "source.json").read_text())
+        raw = json.loads((directory / "response.json").read_text())
+    except (OSError, ValueError):
+        raise GenerationFailure("artifact_unavailable", "无法读取原生成结果或冻结来源") from None
+    expected = {
+        "task_id": task.id,
+        "attempt": task.attempts,
+        "provider": task.provider,
+        "model": task.model,
+        "source_hash": task.source_hash,
+        "prompt_hash": task.prompt_hash,
+        "prompt_version": task.prompt_version,
+    }
+    if (
+        not isinstance(request, dict)
+        or any(request.get(key) != value for key, value in expected.items())
+        or source != task.source_snapshot
+        or generation.prompt_hash(task.prompt) != task.prompt_hash
+        or not isinstance(raw, dict)
+    ):
+        raise GenerationFailure("artifact_mismatch", "原生成结果与任务冻结信息不一致")
+
+    _, recovery, _ = generation.validate_for_save(raw, task.source_snapshot)
+    if not recovery:
+        raise GenerationFailure("not_replayable", "原输出未触发可验证的本地修复")
+    prior_error = task.error_code
+    article = generation.save_draft(db, task, raw, member)
+    task.validation = {**task.validation, "saved_output_replayed": True}
+    task.status, task.error_code, task.error, task.finished_at = "succeeded", None, None, now()
+    content.audit(
+        db, member, "generation.saved_output_replayed", task.id,
+        {"attempt": task.attempts, "prior_error": prior_error, "article_id": article.id},
+    )
+    return article
 
 
 def recover_articles(db):

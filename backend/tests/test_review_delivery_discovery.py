@@ -194,6 +194,31 @@ def test_reader_consent_is_idempotent_and_scoped(delivery, monkeypatch):
     assert c.post("/api/reader/notifications/grants/" + r["id"], json={"result": "accept"}).status_code == 404
 
 
+def test_subscription_prepares_current_template_and_excludes_stale_grants(delivery, monkeypatch):
+    c, sessions, _, _, _ = delivery
+    c.post("/api/auth/logout")
+    sign_in(c, "reader")
+    path = "/api/reader/notifications/prepare"
+    old = c.post(path, json={"kind": "major"}).json()
+    monkeypatch.setattr(
+        notifications, "templates", lambda: {"major": {"id": "template-two", "fields": {"thing1": "title"}}}
+    )
+    assert c.get("/api/reader/notifications").json()["grants"]["major"] == 0
+    new = c.post(path, json={"kind": "major"}).json()
+    assert new["id"] != old["id"] and new["template_id"] == "template-two"
+    assert c.post(path, json={"kind": "major"}).json() == new
+    assert c.post(f"/api/reader/notifications/grants/{old['id']}", json={"result": "accept"}).status_code == 409
+    with sessions() as db:
+        expired = db.get(NotificationGrant, new["id"])
+        expired.expires_at = now() - timedelta(seconds=1)
+        db.commit()
+    fresh = c.post(path, json={"kind": "major"}).json()
+    assert fresh["id"] != new["id"]
+    receipt = c.post(f"/api/reader/notifications/grants/{fresh['id']}", json={"result": "accept"})
+    assert receipt.json() == {"status": "accepted"}
+    assert c.get("/api/reader/notifications").json()["grants"]["major"] == 1
+
+
 def test_discovery_dedup_review_import_and_pause(admin, monkeypatch):
     c, sessions, ids = admin
     monkeypatch.setattr(discovery, "SessionLocal", sessions)

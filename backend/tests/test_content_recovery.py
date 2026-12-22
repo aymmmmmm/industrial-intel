@@ -1,9 +1,12 @@
 from copy import deepcopy
 from datetime import timedelta
+import json
 
 import pytest
 from sqlalchemy import select
-from app import content, content_recovery as recovery, digest_worker, digests, automatic_publication as auto
+from app import content, content_recovery as recovery, digest_worker, digests, generation, automatic_publication as auto
+from app.codex_provider import GenerationFailure
+from app.config import settings
 from app.models import (
     Article,
     ArticleVersion,
@@ -18,7 +21,37 @@ from app.models import (
     now,
 )
 from test_automatic_publication import published, pass_article, enable  # noqa: F401
+from test_generation import output, request
 from test_publication import setup, create, AT
+
+
+def test_saved_article_replay_checks_frozen_request_and_is_idempotent(parsed, monkeypatch):
+    client, sessions, _, document, _ = parsed
+    monkeypatch.setattr(settings, "generation_enabled", True)
+    monkeypatch.setattr("app.worker.dispatch_generation", lambda _: True)
+    task_id = client.post("/api/admin/generations", json=request(document)).json()["id"]
+    with sessions() as db:
+        task = db.get(GenerationTask, task_id)
+        task.attempts, task.status, task.error_code = 1, "failed", "invalid_reference"
+        directory = generation.prepare_run(task)
+        raw = output(document)
+        raw["evidence"].append({**raw["evidence"][0], "key": "extra"})
+        (directory / "response.json").write_text(json.dumps(raw))
+        request_file = directory / "request.json"
+        saved_request = request_file.read_text()
+        request_file.write_text("{}")
+        db.commit()
+        with pytest.raises(GenerationFailure, match="冻结信息"):
+            recovery.replay_saved_article(db, task_id)
+        assert not task.article_id
+        request_file.write_text(saved_request)
+        article = recovery.replay_saved_article(db, task_id)
+        db.commit()
+        assert article.status == "draft" and article.published_version is None
+        assert task.attempts == 1 and task.status == "succeeded"
+        assert task.validation["local_recovery"] == {"omitted_evidence_keys": ["extra"]}
+        assert recovery.replay_saved_article(db, task_id).id == article.id
+        assert len(list(db.scalars(select(AuditEntry).where(AuditEntry.action == "generation.saved_output_replayed")))) == 1
 
 
 def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, monkeypatch):

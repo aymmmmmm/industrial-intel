@@ -66,6 +66,9 @@ function loggedIn() {
 }
 beforeEach(() => {
   api.clearSession();
+  for (const key of store.keys()) {
+    if (key.startsWith("intel-subscriptions:")) store.delete(key);
+  }
   global.getCurrentPages = () => [{}];
   navigation = "";
   handler = () => {
@@ -805,6 +808,7 @@ test("notification preferences remain usable when WeChat templates are not confi
   const paths = [];
   handler = (o) => {
     paths.push(o.url);
+    if (o.url.endsWith("/auth/session")) return ok(o, { member: { id: "member" } });
     ok(
       o,
       o.url.endsWith("/preferences")
@@ -822,49 +826,214 @@ test("notification preferences remain usable when WeChat templates are not confi
   const page = mount("personal", { kind: "notifications" });
   await page.instance.onShow();
   assert.match(page.dom.textContent, /尚缺订阅模板/);
-  assert.equal(
-    page.data.subscriptions && Object.keys(page.data.subscriptions).length,
-    0,
-  );
-  assert.equal(paths.length, 2);
+  assert.doesNotMatch(page.dom.textContent, /订阅一次/);
+  assert.equal(paths.length, 3);
+  assert.equal(paths.some((url) => url.endsWith("/prepare")), false);
 });
 
-test("subscription consent is requested on tap and recorded once with the prepared request", async () => {
-  loggedIn();
-  const writes = [];
-  let invoked = 0;
-  handler = (o) => {
-    if (o.url.endsWith("/preferences"))
-      return ok(o, { daily: true, major: false, weekly: false });
-    if (o.url.endsWith("/prepare"))
-      return ok(o, { id: "grant-one", template_id: "template-one" });
-    if (o.url.includes("/grants/")) {
-      writes.push(o.data);
-      return ok(o, { status: "accepted" });
-    }
-    return ok(o, {
-      configured: true,
-      bound: true,
-      sending_enabled: false,
-      templates: { daily: "template-one" },
-      grants: { daily: 0 },
-      message: "消息发送未启用",
+for (const [receiptStatus, expectedNotice] of [
+  ["accepted", "已授权一次通知"],
+  ["rejected", "本次授权未保存，请重新订阅"],
+  ["consumed", "本次授权已用于通知"],
+])
+  test(`subscription shows the backend receipt (${receiptStatus})`, async (t) => {
+    loggedIn();
+    const writes = [];
+    const notices = [];
+    let invoked = 0, prepared = 0;
+    t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+    handler = (o) => notificationReplies(o, {
+      prepare: () => { prepared++; ok(o, { id: "grant-one", template_id: "template-one" }); },
+      grant: () => { writes.push(o.data); ok(o, { status: receiptStatus }); },
+      grantCount: writes.length > 0 && receiptStatus === "accepted" ? 1 : 0,
     });
-  };
+    global.wx.requestSubscribeMessage = (o) => {
+      invoked++;
+      assert.deepEqual(o.tmplIds, ["template-one"]);
+      assert.equal(prepared, 0);
+      void o.success({ "template-one": "accept" });
+    };
+    t.after(() => delete global.wx.requestSubscribeMessage);
+    const page = mount("personal", { kind: "notifications" });
+    await page.instance.onShow();
+    assert.equal(invoked, 0);
+    assert.equal(prepared, 0);
+    await page.instance.subscribe(dailyTap);
+    assert.equal(invoked, 1);
+    assert.equal(prepared, 1);
+    assert.deepEqual(writes, [{ result: "accept" }]);
+    assert.deepEqual(notices, [expectedNotice]);
+    assert.equal(page.data.channel.grants.daily, receiptStatus === "accepted" ? 1 : 0);
+    assert.equal(page.data.saving, false);
+  });
+
+const dailyTap = { currentTarget: { dataset: { kind: "daily" } } };
+function notificationReplies(o, options = {}) {
+  if (o.url.endsWith("/auth/session")) return ok(o, { member: { id: options.member || "member" } });
+  if (o.url.endsWith("/preferences")) return ok(o, { daily: true, major: false, weekly: false });
+  if (o.url.endsWith("/prepare") && options.prepare) return options.prepare();
+  if (o.url.includes("/grants/") && options.grant) return options.grant();
+  assert.equal(o.method, "GET");
+  return ok(o, {
+    configured: true,
+    bound: true,
+    templates: { daily: options.template || "template-one" },
+    grants: { daily: options.grantCount || 0 },
+  });
+}
+
+for (const [choice, notice] of [
+  ["reject", "你未允许本次订阅"],
+  ["ban", "微信不允许订阅这类通知，请检查订阅设置"],
+  [undefined, "微信未返回授权结果，请重试"],
+  [20004, "微信的订阅消息总开关已关闭，请在小程序设置中开启"],
+])
+  test(`WeChat result ${choice} without acceptance never prepares a grant`, async (t) => {
+    loggedIn();
+    const notices = [];
+    t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+    handler = notificationReplies;
+    global.wx.requestSubscribeMessage = (o) => choice === 20004
+      ? o.fail({ errCode: choice })
+      : o.success({ "template-one": choice });
+    t.after(() => delete global.wx.requestSubscribeMessage);
+    const page = mount("personal", { kind: "notifications" });
+    await page.instance.onShow();
+    await page.instance.subscribe(dailyTap);
+    assert.deepEqual(notices, [notice]);
+    assert.deepEqual(page.data.acceptedSubscriptions, {});
+    assert.equal(page.data.saving, false);
+  });
+
+test("a lost server receipt can be retried after reopening without a new WeChat prompt or grant", async (t) => {
+  loggedIn();
+  let prompts = 0, prepared = 0, writes = 0;
   global.wx.requestSubscribeMessage = (o) => {
-    invoked++;
-    assert.deepEqual(o.tmplIds, ["template-one"]);
-    void o.success({ "template-one": "accept" });
+    prompts++;
+    o.success({ "template-one": "accept" });
+  };
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  handler = (o) => notificationReplies(o, {
+    prepare: () => { prepared++; ok(o, { id: "grant-one", template_id: "template-one" }); },
+    grant: () => {
+      assert.match(o.url, /\/grants\/grant-one$/);
+      assert.deepEqual(o.data, { result: "accept" });
+      if (++writes === 1) o.fail({ errMsg: "timeout" });
+      else ok(o, { status: "accepted" });
+    },
+  });
+
+  const first = mount("personal", { kind: "notifications" });
+  await first.instance.onShow();
+  await first.instance.subscribe(dailyTap);
+  assert.match(first.dom.textContent, /重试保存日报授权/);
+  api.clearSession();
+  loggedIn();
+  const openedAgain = mount("personal", { kind: "notifications" });
+  await openedAgain.instance.onShow();
+  assert.match(openedAgain.dom.textContent, /重试保存日报授权/);
+  assert.equal(writes, 1);
+  await openedAgain.instance.subscribe(dailyTap);
+  assert.deepEqual([prompts, prepared, writes], [1, 1, 2]);
+  assert.doesNotMatch(openedAgain.dom.textContent, /重试保存日报授权/);
+});
+
+test("failed count refresh still reports confirmed authorization without displaying a stale zero", async (t) => {
+  loggedIn();
+  let saved = false;
+  const notices = [];
+  t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+  global.wx.requestSubscribeMessage = (o) => o.success({ "template-one": "accept" });
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  handler = (o) => {
+    if (saved && o.url.endsWith("/reader/notifications")) return o.fail({ errMsg: "timeout" });
+    return notificationReplies(o, {
+      prepare: () => ok(o, { id: "grant-one", template_id: "template-one" }),
+      grant: () => { saved = true; ok(o, { status: "accepted" }); },
+    });
   };
   const page = mount("personal", { kind: "notifications" });
   await page.instance.onShow();
-  assert.equal(invoked, 0);
-  page.instance.subscribe({ currentTarget: { dataset: { kind: "daily" } } });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(invoked, 1);
-  assert.deepEqual(writes, [{ result: "accept" }]);
+  assert.match(page.dom.textContent, /剩余 0 次/);
+  await page.instance.subscribe(dailyTap);
+  assert.deepEqual(notices, ["授权已保存，剩余次数暂未更新，请刷新"]);
+  assert.doesNotMatch(page.dom.textContent, /剩余 0 次|重试保存日报授权/);
+});
+
+test("an expired granted ID does not replay an earlier acceptance onto a new request", async (t) => {
+  loggedIn();
+  let prompts = 0, prepared = 0, writes = 0;
+  const notices = [];
+  t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+  global.wx.requestSubscribeMessage = (o) => { prompts++; o.success({ "template-one": "accept" }); };
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  handler = (o) => notificationReplies(o, {
+    prepare: () => ok(o, { id: `grant-${++prepared}`, template_id: "template-one" }),
+    grant: () => {
+      if (++writes === 1) o.fail({ errMsg: "timeout" });
+      else if (writes === 2) {
+        assert.match(o.url, /\/grants\/grant-1$/);
+        o.success({ statusCode: 409, data: { detail: "授权请求已过期，请重试" } });
+      } else {
+        assert.match(o.url, /\/grants\/grant-2$/);
+        ok(o, { status: "accepted" });
+      }
+    },
+  });
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  await page.instance.subscribe(dailyTap);
+  await page.instance.subscribe(dailyTap);
+  assert.deepEqual([prompts, prepared, writes], [1, 1, 2]);
+  assert.match(notices.at(-1), /已失效，请重新订阅/);
+  assert.doesNotMatch(page.dom.textContent, /重试保存日报授权/);
+  await page.instance.subscribe(dailyTap);
+  assert.deepEqual([prompts, prepared, writes], [2, 2, 3]);
+});
+
+test("an accepted receipt is not restored for another account or another template", async (t) => {
+  loggedIn();
+  global.wx.requestSubscribeMessage = (o) => o.success({ "template-one": "accept" });
+  t.after(() => delete global.wx.requestSubscribeMessage);
+  handler = (o) => notificationReplies(o, { prepare: () => o.fail({ errMsg: "timeout" }) });
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  await page.instance.subscribe(dailyTap);
+  assert.match(page.dom.textContent, /重试保存日报授权/);
+  for (const opts of [{ member: "other-member" }, { template: "template-two" }]) {
+    api.clearSession();
+    loggedIn();
+    handler = (o) => notificationReplies(o, opts);
+    const reopened = mount("personal", { kind: "notifications" });
+    await reopened.instance.onShow();
+    assert.doesNotMatch(reopened.dom.textContent, /重试保存日报授权/);
+  }
+});
+
+test("a failed WeChat login explains why no binding was submitted", async (t) => {
+  loggedIn();
+  const requests = [];
+  const notices = [];
+  t.mock.method(global.wx, "showToast", ({ title }) => notices.push(title));
+  global.wx.login = ({ fail }) => fail({ errMsg: "platform failure" });
+  t.after(() => delete global.wx.login);
+  handler = (o) => {
+    requests.push(o.method);
+    if (o.url.endsWith("/auth/session")) return ok(o, { member: { id: "member" } });
+    ok(
+      o,
+      o.url.endsWith("/preferences")
+        ? { daily: true, major: false, weekly: false }
+        : { configured: true, bound: false, templates: {}, grants: {} },
+    );
+  };
+  const page = mount("personal", { kind: "notifications" });
+  await page.instance.onShow();
+  await page.instance.bindWechat();
+  assert.deepEqual(requests, ["GET", "GET", "GET"]);
+  assert.deepEqual(notices, ["微信登录未完成，绑定请求尚未提交"]);
+  assert.equal(page.data.hasContent, true);
   assert.equal(page.data.saving, false);
-  delete global.wx.requestSubscribeMessage;
 });
 
 test("topic follow ignores duplicate taps and updates in place without reloading the list", async () => {

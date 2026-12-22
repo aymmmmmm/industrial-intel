@@ -213,6 +213,7 @@ def reader_status(member: Member = Depends(require_member), db: Session = Depend
             .where(
                 NotificationGrant.member_id == member.id,
                 NotificationGrant.kind == k,
+                NotificationGrant.template_id == ts[k]["id"],
                 NotificationGrant.status == "accepted",
             )
         )
@@ -271,18 +272,22 @@ def prepare(data: Prepare, member: Member = Depends(require_member), db: Session
     t = templates().get(data.kind) if configured() else None
     if not t or not db.get(WechatBinding, member.id):
         raise HTTPException(409, "请先完成通知配置和微信绑定")
+    # A lost prepare response can be retried without creating another pending grant.
+    db.scalar(select(Member.id).where(Member.id == member.id).with_for_update())
+    at = now()
     old = db.scalar(
         select(NotificationGrant).where(
             NotificationGrant.member_id == member.id,
             NotificationGrant.kind == data.kind,
+            NotificationGrant.template_id == t["id"],
             NotificationGrant.status == "pending",
-            NotificationGrant.expires_at > now(),
-        )
+            NotificationGrant.expires_at > at,
+        ).order_by(NotificationGrant.created_at.desc(), NotificationGrant.id).limit(1)
     )
     if old:
         return {"id": old.id, "template_id": old.template_id}
     grant = NotificationGrant(
-        member_id=member.id, kind=data.kind, template_id=t["id"], expires_at=now() + timedelta(minutes=10)
+        member_id=member.id, kind=data.kind, template_id=t["id"], expires_at=at + timedelta(minutes=10)
     )
     db.add(grant)
     db.commit()
@@ -308,6 +313,9 @@ def consent(
         return {"status": grant.status}
     if grant.expires_at < now():
         raise HTTPException(409, "授权请求已过期，请重试")
+    t = templates().get(grant.kind)
+    if not t or t["id"] != grant.template_id:
+        raise HTTPException(409, "通知模板已变更，请重新订阅")
     grant.status = "accepted" if data.result == "accept" else "rejected"
     audit(db, member, "wechat.consent", grant.id, {"result": data.result})
     db.commit()

@@ -1,4 +1,11 @@
-import { refreshList, request, query } from "../../lib/api";
+import { API_BASE } from "../../config";
+import {
+  ApiError,
+  refreshList,
+  request,
+  query,
+  sessionStamp,
+} from "../../lib/api";
 import {
   Article,
   List,
@@ -23,10 +30,38 @@ type Channel = {
   sending_enabled: boolean;
   bound: boolean;
   templates: Record<string, string>;
-  grants: Record<string, number>;
+  grants: Record<string, number> | null;
   message: string;
 };
 type Subscription = { id: string; template_id: string };
+type AcceptedSubscription = { templateId: string; grantId?: string };
+type AcceptedSubscriptions = Record<string, AcceptedSubscription>;
+const receiptKey = (memberId: string) =>
+  `intel-subscriptions:${API_BASE}:${memberId}`;
+function loadReceipts(memberId: string): AcceptedSubscriptions {
+  return wx.getStorageSync(receiptKey(memberId)) || {};
+}
+const subscriptionDeclines: Record<string, string> = {
+  reject: "你未允许本次订阅",
+  ban: "微信不允许订阅这类通知，请检查订阅设置",
+  filter: "微信未提供这个通知模板，请联系管理员",
+};
+function subscriptionError(
+  error: WechatMiniprogram.RequestSubscribeMessageFailCallbackResult,
+) {
+  switch (error.errCode) {
+    case 20004:
+      return "微信的订阅消息总开关已关闭，请在小程序设置中开启";
+    case 10002:
+    case 10003:
+      return "微信订阅请求失败，请检查网络后重试";
+    case 10004:
+    case 20001:
+      return "微信订阅模板不可用，请联系管理员";
+    default:
+      return "微信订阅未完成，请重试";
+  }
+}
 const names: Record<string, string> = {
   favorites: "我的收藏",
   history: "阅读记录",
@@ -48,7 +83,9 @@ Component({
     saving: false,
     followingId: "",
     channel: null as Channel | null,
-    subscriptions: {} as Record<string, Subscription>,
+    channelMemberId: "",
+    channelSession: -1,
+    acceptedSubscriptions: {} as AcceptedSubscriptions,
   },
   methods: {
     ...scrollMethods,
@@ -70,7 +107,16 @@ Component({
     async refresh() {
       beginRefresh(this);
       if (!checkLogin(this)) {
-        this.setData({ items: [], topics: [], prefs: null, member: null });
+        this.setData({
+          items: [],
+          topics: [],
+          prefs: null,
+          member: null,
+          channel: null,
+          channelMemberId: "",
+          channelSession: -1,
+          acceptedSubscriptions: {},
+        });
         return;
       }
       this.setData({ loading: true, error: "", authRequired: false });
@@ -101,17 +147,40 @@ Component({
       }
     },
     async loadChannel() {
-      const channel = await request<Channel>("/reader/notifications");
-      const subscriptions: Record<string, Subscription> = {};
+      const stamp = sessionStamp();
+      const [channel, { member }] = await Promise.all([
+        request<Channel>("/reader/notifications"),
+        request<{ member: Member }>("/auth/session"),
+      ]);
+      if (stamp !== sessionStamp()) return;
+      const acceptedSubscriptions: AcceptedSubscriptions = {};
       if (channel.configured && channel.bound) {
-        for (const kind of Object.keys(channel.templates))
-          subscriptions[kind] = await request<Subscription>(
-            "/reader/notifications/prepare",
-            "POST",
-            { kind },
-          );
+        const stored = loadReceipts(member.id);
+        for (const [kind, templateId] of Object.entries(channel.templates)) {
+          if (stored[kind]?.templateId === templateId)
+            acceptedSubscriptions[kind] = stored[kind];
+        }
       }
-      this.setData({ channel, subscriptions });
+      this.setData({
+        channel,
+        channelMemberId: member.id,
+        channelSession: stamp,
+        acceptedSubscriptions,
+      });
+    },
+    rememberSubscription(kind: string, receipt: AcceptedSubscription | null) {
+      const memberId = this.data.channelMemberId;
+      const stored = { ...loadReceipts(memberId) };
+      const acceptedSubscriptions = { ...this.data.acceptedSubscriptions };
+      if (receipt) {
+        stored[kind] = receipt;
+        acceptedSubscriptions[kind] = receipt;
+      } else {
+        delete stored[kind];
+        delete acceptedSubscriptions[kind];
+      }
+      wx.setStorageSync(receiptKey(memberId), stored);
+      this.setData({ acceptedSubscriptions });
     },
     async bindWechat() {
       if (this.data.saving) return;
@@ -119,51 +188,133 @@ Component({
       try {
         const login =
           await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>(
-            (resolve, reject) => wx.login({ success: resolve, fail: reject }),
+            (resolve, reject) =>
+              wx.login({
+                success: resolve,
+                fail: () => reject(new Error("微信登录未完成，绑定请求尚未提交")),
+              }),
           );
+        if (!login.code) throw new Error("微信未返回登录凭据，请重新绑定");
         await request("/reader/notifications/bind", "POST", {
           code: login.code,
         });
         await this.loadChannel();
       } catch (e) {
-        failure(this, e);
+        actionFailure(this, e);
       } finally {
         this.setData({ saving: false });
       }
     },
-    subscribe(e: Tap) {
+    async subscribe(e: Tap) {
       const kind = e.currentTarget.dataset.kind;
-      const pending = this.data.subscriptions[kind];
-      if (!pending || this.data.saving) return;
+      const { channel, channelMemberId, channelSession, saving } = this.data;
+      const stamp = sessionStamp();
+      const templateId = channel?.templates[kind];
+      if (
+        !channel?.bound ||
+        !channel.configured ||
+        !templateId ||
+        !channelMemberId ||
+        saving ||
+        channelSession !== stamp
+      ) {
+        return;
+      }
       this.setData({ saving: true });
-      wx.requestSubscribeMessage({
-        tmplIds: [pending.template_id],
-        success: async (result) => {
-          try {
-            const value = result[pending.template_id];
-            if (["accept", "reject", "ban", "filter"].includes(value)) {
-              await request(
-                `/reader/notifications/grants/${pending.id}`,
-                "POST",
-                { result: value },
-              );
-              wx.showToast({
-                title: value === "accept" ? "已授权一次通知" : "未授权通知",
-                icon: "none",
-              });
-            }
+      try {
+        let receipt = loadReceipts(channelMemberId)[kind];
+        if (!receipt || receipt.templateId !== templateId) {
+          if (this.data.acceptedSubscriptions[kind]) {
             await this.loadChannel();
-          } catch (error) {
-            failure(this, error);
-          } finally {
-            this.setData({ saving: false });
+            return;
           }
-        },
-        fail: () => {
-          this.setData({ saving: false });
-          wx.showToast({ title: "订阅未完成，请重试", icon: "none" });
-        },
-      });
+          if (typeof wx.requestSubscribeMessage !== "function")
+            throw new Error("当前微信版本不支持订阅通知，请更新微信");
+          const result =
+            await new Promise<WechatMiniprogram.RequestSubscribeMessageSuccessCallbackResult>(
+              (resolve, reject) => wx.requestSubscribeMessage({
+                tmplIds: [templateId],
+                success: resolve,
+                fail: (error) => reject(new Error(subscriptionError(error))),
+              }),
+            );
+          if (stamp !== sessionStamp()) return;
+          const value = result[templateId];
+          if (value !== "accept") {
+            wx.showToast({
+              title: subscriptionDeclines[value] || "微信未返回授权结果，请重试",
+              icon: "none",
+            });
+            return;
+          }
+          receipt = { templateId };
+          this.rememberSubscription(kind, receipt);
+        }
+        if (!receipt.grantId) {
+          const prepared = await request<Subscription>(
+            "/reader/notifications/prepare",
+            "POST",
+            { kind },
+          );
+          if (stamp !== sessionStamp()) return;
+          if (prepared.template_id !== templateId) {
+            this.rememberSubscription(kind, null);
+            await this.loadChannel();
+            throw new Error("订阅模板已更新，请重新订阅");
+          }
+          if (!prepared.id)
+            throw new Error("授权保存请求没有返回编号，请重试");
+          receipt = { ...receipt, grantId: prepared.id };
+          this.rememberSubscription(kind, receipt);
+        }
+        let status: string;
+        try {
+          ({ status } = await request<{ status: string }>(
+            `/reader/notifications/grants/${receipt.grantId}`,
+            "POST",
+            { result: "accept" },
+          ));
+        } catch (error) {
+          if (
+            stamp === sessionStamp() &&
+            error instanceof ApiError &&
+            [404, 409].includes(error.status)
+          ) {
+            this.rememberSubscription(kind, null);
+            throw new Error("本次授权保存请求已失效，请重新订阅");
+          }
+          throw error;
+        }
+        if (stamp !== sessionStamp()) return;
+        const confirmed = ["accepted", "reserved", "consumed"].includes(status);
+        if (!confirmed && status !== "rejected")
+          throw new Error("服务器未确认保存结果，请重试");
+        this.rememberSubscription(kind, null);
+        if (confirmed) this.setData({ "channel.grants": null });
+        try {
+          await this.loadChannel();
+        } catch (error) {
+          if (
+            !confirmed || stamp !== sessionStamp() ||
+            (error instanceof ApiError && [401, 403, 428].includes(error.status))
+          ) throw error;
+          wx.showToast({ title: "授权已保存，剩余次数暂未更新，请刷新", icon: "none" });
+          return;
+        }
+        if (stamp !== sessionStamp()) return;
+        wx.showToast({
+          title: status === "accepted"
+            ? "已授权一次通知"
+            : confirmed
+              ? "本次授权已用于通知"
+              : "本次授权未保存，请重新订阅",
+          icon: "none",
+        });
+      } catch (error) {
+        actionFailure(this, error);
+      } finally {
+        this.setData({ saving: false });
+      }
     },
     async loadMore() {
       if (this.data.pageLoading || this.data.items.length >= this.data.total)

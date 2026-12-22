@@ -46,6 +46,23 @@ def output(document):
     return {"content": content, "evidence": evidence, "warnings": ["仅有少量试件"]}
 
 
+def test_morning_marker_decodes_legacy_pdf_snapshot_with_nul(ready, monkeypatch):
+    client, sessions, _, document, _ = ready
+    monkeypatch.setattr(worker, "run_codex", lambda *args: (output(document), None))
+    task_id = client.post("/api/admin/generations", json=request(document)).json()["id"]
+    worker.generate_article.run(task_id)
+    with sessions() as db:
+        task = db.get(GenerationTask, task_id)
+        assert task.article_id
+        source = {**task.source_snapshot, "blocks": [{"text": "Legacy PDF\x00"}]}
+        task.source_snapshot = source
+        db.commit()
+        assert not generation.is_morning_fallback(db, task.article_id, {})
+        task.source_snapshot = {**source, "morning_fallback": "相近主题"}
+        db.commit()
+        assert generation.morning_fallback_reason(db, task.article_id) == "相近主题"
+
+
 def test_generate_draft_and_duplicate_delivery(ready, monkeypatch):
     client, sessions, ids, document, _ = ready
     calls = []
@@ -115,6 +132,68 @@ def test_invalid_generation_rolls_back_all_content(ready, monkeypatch, mutation,
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(Article)) == 0
         assert db.scalar(select(func.count()).select_from(Evidence)) == before
+
+
+@pytest.mark.parametrize("case", ["optional_diagram", "unused_evidence", "invalid_quote", "too_few_evidence"])
+def test_generation_only_recovers_output_that_still_meets_article_and_evidence_checks(
+    ready, monkeypatch, case
+):
+    client, sessions, _, document, _ = ready
+    raw = output(document)
+    if case in {"optional_diagram", "invalid_quote"}:
+        raw["content"]["reading"]["diagram"] = {
+            "kind": "flow",
+            "title": "状态分析",
+            "caption": "适用于原文工况",
+            "alt": "读取数据后计算，再形成判断。",
+            "nodes": [
+                {"id": f"n{index}", "label": label, "evidence_ids": ["e1"]}
+                for index, label in enumerate(("数据", "计算", "判断"), 1)
+            ],
+            "edges": [
+                {"from": start, "to": end, "label": "传入", "basis": "reported", "evidence_ids": ["e1"]}
+                for start, end in (("n1", "n2"), ("n2", "n3"), ("n3", "n1"))
+            ],
+        }
+    if case == "invalid_quote":
+        raw["evidence"][0]["quote"] = "不存在的事实摘录"
+    elif case == "unused_evidence":
+        raw["evidence"].append({**raw["evidence"][0], "key": "unused"})
+    elif case == "too_few_evidence":
+        raw["content"]["reading"]["blocks"][0]["evidence_ids"].remove("e3")
+
+    monkeypatch.setattr(worker, "run_codex", lambda *args: (raw, None))
+    task = client.post("/api/admin/generations", json=request(document)).json()
+    worker.generate_article.run(task["id"])
+    result = client.get(f"/api/admin/generations/{task['id']}").json()
+    if case in {"invalid_quote", "too_few_evidence"}:
+        expected_error = "invalid_quote" if case == "invalid_quote" else "invalid_reference"
+        assert result["status"] == "failed" and result["error_code"] == expected_error
+        with sessions() as db:
+            assert db.scalar(select(func.count()).select_from(Article)) == 0
+        return
+
+    assert result["status"] == "succeeded" and result["attempts"] == 1
+    checks = result["validation"]
+    assert not checks["errors"] and checks["semantic_reviewed"] is False
+    if case == "optional_diagram":
+        assert checks["local_recovery"] == {"omitted_diagram": "reading"}
+        assert any("已省略" in warning for warning in checks["warnings"])
+        assert raw["content"]["reading"]["diagram"] is not None
+    else:
+        assert checks["local_recovery"] == {"omitted_evidence_keys": ["unused"]}
+        assert any("未被正文或图解引用" in warning for warning in checks["warnings"])
+        assert len(raw["evidence"]) == 4
+    article = client.get(f"/api/admin/articles/{result['article_id']}").json()
+    assert article["status"] == "draft" and article["published_version"] is None
+    assert article["content"]["reading"]["diagram"] is None
+    assert (
+        article["content"]["reading"]["blocks"][0]["text"] == raw["content"]["reading"]["blocks"][0]["text"]
+    )
+    assert {source["quote"] for source in article["sources"]} == {
+        evidence["quote"] for evidence in raw["evidence"]
+    }
+    assert len(article["sources"]) == 3
 
 
 def test_failure_manual_retry_and_frozen_input(ready, monkeypatch):
