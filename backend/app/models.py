@@ -376,6 +376,29 @@ class DiscoveryCandidate(Identity, Base):
     import_id: Mapped[str | None] = mapped_column(ForeignKey("import_tasks.id"))
 
 
+class TopicDiscoveryRun(Identity, Base):
+    __tablename__ = "topic_discovery_runs"
+    day: Mapped[date] = mapped_column(Date, unique=True)
+    window_start: Mapped[datetime] = mapped_column(UTCDateTime())
+    window_end: Mapped[datetime] = mapped_column(UTCDateTime())
+    status: Mapped[str] = mapped_column(String(24), default="running")
+    error: Mapped[str | None] = mapped_column(Text)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class TopicSuggestion(Identity, Base):
+    __tablename__ = "topic_suggestions"
+    run_id: Mapped[str] = mapped_column(ForeignKey("topic_discovery_runs.id"))
+    title: Mapped[str] = mapped_column(String(120))
+    reason: Mapped[str] = mapped_column(Text)
+    query: Mapped[str] = mapped_column(String(300))
+    category: Mapped[str] = mapped_column(String(40))
+    evidence: Mapped[list] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    search_id: Mapped[str | None] = mapped_column(ForeignKey("discovery_searches.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
 class CollectionSettings(Base):
     __tablename__ = "collection_settings"
     id: Mapped[str] = mapped_column(String(20), primary_key=True)

@@ -40,6 +40,7 @@ celery = Celery(
         "app.figure_worker",
         "app.notifications",
         "app.discovery",
+        "app.topic_discovery",
         "app.publication",
         "app.auxiliary_review",
     ],

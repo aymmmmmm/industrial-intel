@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, post } from "./api";
+import { TopicSuggestionsPanel } from "./TopicSuggestionsPanel";
 import { categories } from "./types";
 type Search = {
   id: string;
@@ -65,6 +66,7 @@ export function DiscoveryPanel() {
           {error}
         </p>
       )}
+      <TopicSuggestionsPanel onConfirm={load} />
       <section className="card">
         <div className="row">
           <input

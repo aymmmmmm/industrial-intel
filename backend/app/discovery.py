@@ -407,3 +407,6 @@ def tick():
         )
     for search_id in ids:
         run(search_id)
+    from .topic_discovery import dispatch_if_due
+
+    dispatch_if_due()

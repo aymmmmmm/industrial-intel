@@ -4,6 +4,7 @@ from .runtime_observation import router as observation_router
 from .review_api import router as review_router
 from .notifications import router as notification_router
 from .discovery import router as discovery_router
+from .topic_suggestion_api import router as topic_suggestion_router
 import secrets
 from datetime import timedelta
 
@@ -59,6 +60,7 @@ app = FastAPI(
 app.include_router(auxiliary_review_router)
 app.include_router(publication_router)
 app.include_router(discovery_router)
+app.include_router(topic_suggestion_router)
 app.include_router(notification_router)
 app.include_router(review_router)
 app.include_router(generation_router)
