@@ -14,7 +14,7 @@ from sqlalchemy import func, select, update
 from . import digests, generation, worker
 from .codex_provider import GenerationFailure
 from .config import settings
-from .models import Article, AuditEntry, DigestIssue, DigestSchedule, DigestTask, Member, now
+from .models import AuditEntry, DigestIssue, DigestSchedule, DigestTask, Member, now
 
 logger = logging.getLogger(__name__)
 
@@ -305,10 +305,12 @@ def recover_issue_output(db, issue):
 
 def catchup_daily(db, schedule, member, cfg):
     from .automatic_publication import enabled_policy
+    from .publication import PUBLISH_END
 
     if not enabled_policy(db):
         return
-    local = now().astimezone(digests.TZ)
+    at = now()
+    local = at.astimezone(digests.TZ)
     if local.weekday() >= 5:
         return
     cutoff = digests.cutoff(local.date(), "daily", cfg)
@@ -321,14 +323,6 @@ def catchup_daily(db, schedule, member, cfg):
         )
     ):
         return
-    article = db.scalar(
-        select(Article)
-        .where(Article.status == "published", Article.first_published_at >= cutoff)
-        .order_by(Article.first_published_at.desc())
-        .limit(1)
-    )
-    if not article:
-        return
     used = db.scalar(
         select(func.count())
         .select_from(DigestTask)
@@ -340,8 +334,18 @@ def catchup_daily(db, schedule, member, cfg):
     )
     if used >= settings.digest_daily_automatic_limit:
         return
-    issue, task = digests.create_issue(db, "daily", cutoff, now(), member, automatic=True, edition="interim")
-    digests.audit(db, member, "digest.catchup_created", marker, {"issue_id": issue.id})
+    issue, task = digests.create_issue(
+        db,
+        "daily",
+        cutoff,
+        at,
+        member,
+        automatic=True,
+        edition="interim",
+        allow_morning_only=local.time() >= PUBLISH_END,
+    )
+    if task:
+        digests.audit(db, member, "digest.catchup_created", marker, {"issue_id": issue.id})
 
 
 @worker.celery.task(name="industrial_intel.digest_tick")

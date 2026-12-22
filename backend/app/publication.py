@@ -11,11 +11,13 @@ from sqlalchemy import select, func
 from .auth import require_admin
 from .content import audit, check_revision, latest_version, publication_checks, publish_version
 from .db import get_db
+from .generation import is_morning_fallback
 from .models import Article, Member, PublicationPolicy, PublicationReview, now
 from .schemas import StrictModel
 from .worker import celery, SessionLocal
 
 TZ = ZoneInfo("Asia/Shanghai")
+PUBLISH_END = time(20)
 router = APIRouter(prefix="/api/admin/publication")
 
 
@@ -88,14 +90,31 @@ def rows(db, day, lock=False):
     return result
 
 
-def rank(row):
+def rank(row, fallback):
     a, v, review, _ = row
     return (
-        review.relevance != "direct",
+        review.relevance != "direct" or fallback,
         -datetime.fromisoformat(v.content["source_date"]).date().toordinal(),
         review.reviewed_at,
         a.id,
     )
+
+
+def scheduled_items(db, candidates, capacity, *, manual=False):
+    if capacity <= 0:
+        return []
+    ranked = [
+        (row, is_morning_fallback(db, row[0].id, row[1].content))
+        for row in candidates
+    ]
+    selected = []
+    for row, fallback in sorted(ranked, key=lambda item: rank(*item)):
+        if len(selected) >= capacity:
+            break
+        if fallback and not manual and len(selected) == capacity - 1:
+            continue
+        selected.append(row)
+    return selected
 
 
 def execute(db, at, *, manual=False):
@@ -106,10 +125,12 @@ def execute(db, at, *, manual=False):
     local = at.astimezone(TZ)
     if local.weekday() >= 5:
         return {"published": [], "reason": "周末不自动发布"}
-    if not manual and not time(8) <= local.time() < time(20):
+    if not manual and not time(8) <= local.time() < PUBLISH_END:
         return {"published": [], "reason": "未到发布时段"}
     available = max(0, 3 - published_count(db, local.date()))
-    selected = sorted((r for r in rows(db, local.date(), lock=True) if not r[3]), key=rank)[:available]
+    selected = scheduled_items(
+        db, (row for row in rows(db, local.date(), lock=True) if not row[3]), available, manual=manual
+    )
     published = []
     for a, v, review, _ in selected:
         owner = db.get(Member, review.reviewed_by)
@@ -132,9 +153,9 @@ def overview(_member=Depends(require_admin), db=Depends(get_db)):
     day = at.date()
     p = policy(db)
     source = rows(db, day)
-    eligible = sorted([r for r in source if not r[3]], key=rank)
+    eligible = [row for row in source if not row[3]]
     # After the daily publication window, remaining articles are projected into the next workday.
-    cursor = day + timedelta(days=1) if at.time() >= time(20) else day
+    cursor = day + timedelta(days=1) if at.time() >= PUBLISH_END else day
     planned = {}
     while eligible:
         if cursor.weekday() >= 5:
@@ -144,7 +165,7 @@ def overview(_member=Depends(require_admin), db=Depends(get_db)):
         if not candidates:
             break
         capacity = max(0, 3 - published_count(db, cursor))
-        for r in candidates[:capacity]:
+        for r in scheduled_items(db, candidates, capacity):
             planned[r[0].id] = str(cursor)
             eligible.remove(r)
         cursor += timedelta(days=1)

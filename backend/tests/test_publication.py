@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from app import publication as p
+from app.generation import MORNING_FALLBACK_LABEL
 from app.models import Article, ArticleVersion, PublicationPolicy, PublicationReview
 from conftest import full_content
 
@@ -8,10 +9,12 @@ TZ = ZoneInfo("Asia/Shanghai")
 AT = datetime(2026, 11, 10, 8, 0, tzinfo=TZ)
 
 
-def create(client, evidence, slug, *, relevance="direct", age=1, approve=True):
+def create(client, evidence, slug, *, relevance="direct", age=1, approve=True, fallback=False):
     c = full_content(evidence)
     c["source_date"] = (AT.date() - timedelta(days=age)).isoformat()
     c["title"] = slug
+    if fallback:
+        c["basis"] = MORNING_FALLBACK_LABEL + c["basis"]
     response = client.post(
         "/api/admin/articles", json={"event_key": "https://source.example/" + slug, "content": c}
     )
@@ -54,6 +57,26 @@ def test_priority_limit_weekend_and_idempotence(parsed):
         assert p.execute(db, AT + timedelta(days=1))["published"] == [direct[3]["id"], adjacent["id"]]
         db.commit()
         assert p.published_count(db, AT.date()) == 3
+
+
+def test_newer_morning_fallback_does_not_displace_direct_articles(parsed):
+    client, sessions, evidence = setup(parsed)
+    fallback = create(client, evidence, "morning-fallback", age=0, fallback=True)
+    direct = [create(client, evidence, f"direct-{i}", age=i + 1) for i in range(3)]
+    with sessions() as db:
+        assert p.execute(db, AT)["published"] == [article["id"] for article in direct]
+        assert db.get(Article, fallback["id"]).status == "draft"
+
+
+def test_explicit_schedule_can_publish_fallback_in_reserved_last_slot(parsed):
+    client, sessions, evidence = setup(parsed)
+    direct = [create(client, evidence, f"ordinary-{i}") for i in range(2)]
+    fallback = create(client, evidence, "morning-fallback", fallback=True)
+    with sessions() as db:
+        assert p.execute(db, AT)["published"] == [article["id"] for article in direct]
+        assert p.execute(db, AT)["published"] == []
+        assert p.execute(db, AT, manual=True)["published"] == [fallback["id"]]
+        db.commit()
 
 
 def test_changed_version_disabled_owner_stale_and_manual_count(parsed):

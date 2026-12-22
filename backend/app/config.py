@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     paper_max_sections: int = Field(default=10, ge=2, le=12)
     generation_max_source_chars: int = Field(default=240000, ge=1000, le=300000)
     collection_enabled: bool = False
+    morning_supply_enabled: bool = False
     collection_daily_generation_limit: int = Field(default=6, ge=1, le=100)
     digest_max_source_chars: int = Field(default=240000, ge=10000, le=600000)
     digest_max_articles: int = Field(default=60, ge=1, le=200)

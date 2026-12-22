@@ -9,6 +9,7 @@ from .config import settings
 from .content import audit
 from .db import get_db
 from .models import (
+    AuditEntry,
     CollectionItem,
     CollectionPlan,
     CollectionRun,
@@ -30,11 +31,34 @@ router = APIRouter(prefix="/api/admin/collection")
 
 @router.get("/plans")
 def list_plans(_member: Member = Depends(require_admin), db: Session = Depends(get_db)):
+    day = now().astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+    latest_supply = db.scalar(
+        select(AuditEntry)
+        .where(AuditEntry.action == "collection.morning_supply", AuditEntry.target_id <= day)
+        .order_by(AuditEntry.target_id.desc(), AuditEntry.created_at.desc(), AuditEntry.id.desc())
+        .limit(1)
+    )
     return {
         "enabled": settings.collection_enabled,
         "daily_generation_limit": collection.daily_limit(db),
         "model": settings.generation_model,
         "reasoning_effort": settings.generation_effort,
+        "morning_supply": {
+            "enabled": settings.morning_supply_enabled,
+            "today": day,
+            "latest": (
+                {
+                    "day": latest_supply.target_id,
+                    "status": latest_supply.details["status"],
+                    "message": latest_supply.details["message"],
+                    "title": latest_supply.details.get("title"),
+                    "item_id": latest_supply.details.get("item_id"),
+                    "created_at": latest_supply.created_at,
+                }
+                if latest_supply
+                else None
+            ),
+        },
         "items": [
             collection.plan_data(p)
             for p in db.scalars(select(CollectionPlan).order_by(CollectionPlan.created_at))
@@ -173,6 +197,8 @@ def retry_item(item_id: str, member: Member = Depends(require_admin), db: Sessio
             if task.attempts >= 3:
                 raise HTTPException(409, "原文已达到三次读取上限")
             task.status, task.error = "queued", None
+            if item.config.get("morning_fallback"):
+                audit(db, member, "import.retry", task.id)
         item.status = "importing"
     else:
         item.status = "discovered"
@@ -285,6 +311,8 @@ def batch_generate(data: BatchInput, member: Member = Depends(require_admin), db
                         task.status, task.error, task.error_code = "queued", None, None
                         task.started_at, task.finished_at, task.requested_by = None, None, member.id
                     if task.status == "queued":
+                        if task.source_snapshot.get("morning_fallback"):
+                            audit(db, member, "generation.retry", task.id)
                         dispatch.add(task.id)
                     item.status, item.reason = ("draft" if task.status == "succeeded" else "generating"), None
                 else:

@@ -23,6 +23,7 @@ from .models import (
     Article,
     ArticleVersion,
     DigestIssue,
+    DigestTask,
     DigestVersion,
     now,
 )
@@ -313,9 +314,21 @@ def consent(
     return {"status": grant.status}
 
 
-def target(db, kind, target_id):
+def only_morning_fallback_report(db, version):
+    from .digests import only_morning_fallback
+
+    task = db.get(DigestTask, version.task_id)
+    if not task:
+        return False
+    included = {article_id for theme in version.content["themes"] for article_id in theme["article_ids"]}
+    articles = [source for source in task.source_snapshot["articles"] if source["id"] in included]
+    return included == {article["id"] for article in articles} and only_morning_fallback(articles)
+
+
+def target(db, kind, target_id, *, lock=False):
+    model = Article if kind == "major" else DigestIssue
+    obj = db.get(model, target_id, with_for_update=True if lock else None, populate_existing=lock)
     if kind == "major":
-        obj = db.get(Article, target_id)
         version = (
             db.scalar(
                 select(ArticleVersion).where(
@@ -327,7 +340,6 @@ def target(db, kind, target_id):
         )
         page = "pages/article/index?id=" + target_id
     else:
-        obj = db.get(DigestIssue, target_id)
         if obj and obj.kind != kind:
             return None
         version = (
@@ -342,6 +354,7 @@ def target(db, kind, target_id):
         page = "pages/report/index?id=" + target_id
     if not obj or obj.status != "published" or not version:
         return None
+    suppressed = False
     if kind != "major":
         from .digests import issue_data
 
@@ -349,16 +362,19 @@ def target(db, kind, target_id):
             issue_data(db, obj, public=True)
         except HTTPException:
             return None
-    return obj, version.content["title"], page
+        suppressed = (
+            kind == "daily" and obj.edition == "interim" and only_morning_fallback_report(db, version)
+        )
+    return obj, version.content["title"], page, suppressed
 
 
 def enqueue(db, kind, target_id):
-    found = target(db, kind, target_id)
+    found = target(db, kind, target_id, lock=True)
     if not found:
         raise HTTPException(409, "只有已发布且来源可读的内容才能通知")
-    obj, title, page = found
-    # Serialize competing publishers and explicit dispatch requests on the content row.
-    db.scalar(select(type(obj)).where(type(obj).id == obj.id).with_for_update())
+    obj, title, page, suppressed = found
+    if suppressed:
+        return 0
     count = 0
     for member in db.scalars(
         select(Member)
@@ -450,9 +466,15 @@ def deliver(item_id):
             return
         item.next_attempt_at = now() + timedelta(minutes=5)
         prefs = db.get(ReaderPreferences, item.member_id)
-        found = target(db, item.kind, item.target_id)
+        found = target(db, item.kind, item.target_id, lock=item.kind == "daily")
         if not member.active or not prefs or not getattr(prefs, item.kind) or not found:
             item.status, item.error = "cancelled", "账号停用、偏好关闭或内容已撤回"
+            db.commit()
+            return
+        obj, title, page, suppressed = found
+        if suppressed:
+            item.status, item.error = "cancelled", "本期阶段摘要仅收录晨间补位稿，未发送微信通知"
+            item.finished_at = now()
             db.commit()
             return
         if now() - item.created_at > timedelta(days=2 if item.kind != "weekly" else 8):
@@ -481,7 +503,7 @@ def deliver(item_id):
             item.status, item.error = "blocked", "等待发送配置、微信绑定或一次性订阅授权"
             db.commit()
             return
-        obj, item.title, item.page = found
+        item.title, item.page = title, page
         item.target_version = obj.published_version
         item.grant_id, grant.status = grant.id, "reserved"
         item.status, item.started_at, item.error = "sending", now(), None

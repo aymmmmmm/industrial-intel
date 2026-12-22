@@ -180,7 +180,7 @@ def reconcile():
             member = collection.valid_owner(db, plan)
             if not plan.enabled or not member:
                 continue
-            if item.status == "discovered":
+            if item.status == "discovered" and not collection.morning_fallback_hold(item.config, at):
                 count = counts.setdefault(plan.id, 0)
                 if count >= plan.config["max_imports"]:
                     continue
@@ -296,4 +296,13 @@ def collection_tick():
             db.commit()
         for run_id in pending:
             dispatch_run(run_id)
+        if settings.morning_supply_enabled:
+            from . import morning_supply
+
+            try:
+                with worker.SessionLocal() as db:
+                    morning_supply.prepare(db, now())
+                    db.commit()
+            except Exception:
+                logger.exception("Morning supply check failed")
         reconcile()

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from . import collection
 from .models import (
     Article,
     CollectionItem,
@@ -103,13 +104,12 @@ def selection_history(db, at):
         )
     )
     # The reservation key identifies the originating candidate even when other items reuse its task.
-    for created, key, url, category, publisher, title, listed, published in db.execute(
+    for created, key, url, config, title, listed, published in db.execute(
         select(
             GenerationTask.created_at,
             GenerationTask.request_key,
             DocumentVersion.final_url,
-            CollectionItem.config["category"].as_string(),
-            CollectionItem.config["publisher"].as_string(),
+            CollectionItem.config,
             DocumentVersion.title,
             CollectionItem.title,
             DocumentVersion.published_date,
@@ -120,14 +120,16 @@ def selection_history(db, at):
     ):
         # Manual tasks also protect a paper event while its first draft is still in flight.
         event = ArticleCreate.event_identifier(url)
-        if category:
-            history.event_owners[event] = key.removeprefix("collection-generate:")
-        else:
+        if not config:
             history.event_owners.setdefault(event, "")
+            continue
+        category = collection.effective_category(config)
+        publisher = config["publisher"]
+        history.event_owners[event] = key.removeprefix("collection-generate:")
         alias = release_key(title, listed, publisher, published)
         if alias and category not in {"timeseries", "phm"}:
             history.event_owners[alias] = history.event_owners[event]
-        if category and created >= day_start:
+        if created >= day_start:
             history.by_category[category] += 1
             history.by_publisher[publisher] += 1
     return history
@@ -167,7 +169,10 @@ def available(db, at, *, historical=False):
         query = query.where(CollectionItem.status.in_(READY_STATES), CollectionItem.generation_id.is_(None))
     result = []
     for id_, config, listed, listed_title, created, title, url, published in db.execute(query):
-        if (listed and listed != published) or published < today - timedelta(days=config["lookback_days"]):
+        if collection.morning_fallback_hold(config, at, check_enabled=not historical):
+            continue
+        lookback = collection.effective_lookback_days(config)
+        if (listed and listed != published) or published < today - timedelta(days=lookback):
             continue
         result.append(
             Candidate(
@@ -176,9 +181,9 @@ def available(db, at, *, historical=False):
                 url,
                 published,
                 created,
-                config["category"],
+                collection.effective_category(config),
                 config["publisher"],
-                config["lookback_days"],
+                lookback,
                 listed_title,
             )
         )

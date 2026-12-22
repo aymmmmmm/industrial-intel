@@ -297,6 +297,7 @@ def select_snapshot(db, kind, start, end, *, enforce_limits=True):
                 "version": version.number,
                 "first_published_at": utc(article.first_published_at).isoformat(),
                 "approved_at": utc(entry.created_at).isoformat(),
+                "morning_fallback": generation.is_morning_fallback(db, article.id, version.content),
                 "content": version.content,
                 "sources": sources,
             }
@@ -314,6 +315,14 @@ def select_snapshot(db, kind, start, end, *, enforce_limits=True):
     if enforce_limits and oversized(snapshot):
         raise HTTPException(422, "本期已发布材料超过汇总输入上限，未截断或遗漏材料；请调整处理方案")
     return snapshot
+
+
+def only_morning_fallback(articles):
+    return bool(articles) and all(
+        article.get("morning_fallback") is True
+        or (article.get("content", {}).get("basis") or "").startswith(generation.MORNING_FALLBACK_LABEL)
+        for article in articles
+    )
 
 
 def oversized(snapshot):
@@ -508,20 +517,12 @@ def assemble_daily_cards(db, issue, task, member):
     task.finished_at = now()
 
 
-def new_task(db, issue, member, automatic=False):
-    active = db.scalar(
-        select(DigestTask).where(
-            DigestTask.issue_id == issue.id, DigestTask.status.in_(["queued", "processing"])
-        )
-    )
-    if active:
-        raise HTTPException(409, "此期次正在生成")
+def task_source(db, issue, automatic):
     source = select_snapshot(
         db, issue.kind, issue.window_start, issue.window_end, enforce_limits=not automatic
     )
     source["edition"] = issue.edition or "scheduled"
-    cards = automatic and issue.kind == "daily"
-    if cards:
+    if automatic and issue.kind == "daily":
         seen = published_daily_events(db, issue)
         selected = []
         for article in source["articles"]:
@@ -537,6 +538,20 @@ def new_task(db, issue, member, automatic=False):
                 seen.add(article["event_id"])
                 selected.append(article)
         source["articles"] = selected
+    return source
+
+
+def new_task(db, issue, member, automatic=False, *, source=None):
+    active = db.scalar(
+        select(DigestTask).where(
+            DigestTask.issue_id == issue.id, DigestTask.status.in_(["queued", "processing"])
+        )
+    )
+    if active:
+        raise HTTPException(409, "此期次正在生成")
+    if source is None:
+        source = task_source(db, issue, automatic)
+    cards = automatic and issue.kind == "daily"
     if not cards and source["articles"] and not settings.generation_enabled:
         raise HTTPException(503, "模型生成尚未启用")
     instructions = PROMPT + (DAILY_WARNINGS_INSTRUCTIONS if issue.kind == "daily" else "")
@@ -585,7 +600,9 @@ def new_task(db, issue, member, automatic=False):
     return task
 
 
-def create_issue(db, kind, start, end, member, automatic=False, edition="scheduled"):
+def create_issue(
+    db, kind, start, end, member, automatic=False, edition="scheduled", *, allow_morning_only=None
+):
     old = db.scalar(
         select(DigestIssue).where(
             DigestIssue.kind == kind, DigestIssue.window_start == start, DigestIssue.window_end == end
@@ -594,9 +611,15 @@ def create_issue(db, kind, start, end, member, automatic=False, edition="schedul
     if old:
         return old, None
     issue = DigestIssue(kind=kind, edition=edition, window_start=start, window_end=end)
+    source = None
+    if allow_morning_only is not None:
+        source = task_source(db, issue, automatic)
+        articles = source["articles"]
+        if not articles or (not allow_morning_only and only_morning_fallback(articles)):
+            return None, None
     db.add(issue)
     db.flush()
-    return issue, new_task(db, issue, member, automatic)
+    return issue, new_task(db, issue, member, automatic, source=source)
 
 
 def save_version(db, issue, task, content, member, *, generated=False):

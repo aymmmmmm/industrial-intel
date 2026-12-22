@@ -3,6 +3,7 @@ import fcntl
 import json
 from pydantic import ValidationError
 from datetime import timedelta
+from functools import partial
 from urllib.parse import urlsplit
 
 from celery import Celery
@@ -13,6 +14,7 @@ from .config import settings
 from .db import SessionLocal
 from .extraction import ImportFailure, canonical_url, download, parse_document
 from .models import (
+    AuditEntry,
     Document,
     DocumentVersion,
     ImportTask,
@@ -116,9 +118,42 @@ def store_document(db, raw: bytes, media: str, final_url: str, parsed=None):
     return version
 
 
+def explicit_retry(db, task, action):
+    return db.scalar(
+        select(AuditEntry.id).where(AuditEntry.action == action, AuditEntry.target_id == task.id).limit(1)
+    ) is not None
+
+
+def morning_import_item(db, task):
+    from .collection import MORNING_IMPORT_PREFIX
+
+    for prefix in (MORNING_IMPORT_PREFIX, "collection-import:"):
+        if task.request_key.startswith(prefix):
+            item = db.get(CollectionItem, task.request_key.removeprefix(prefix))
+            if item and item.import_id == task.id and item.config.get("morning_fallback"):
+                return item
+    return None
+
+
 @celery.task(name="industrial_intel.import_document")
 def import_document(task_id: str):
+    from .collection import morning_fallback_hold
+
     with SessionLocal() as db:
+        task = db.scalar(
+            select(ImportTask)
+            .where(ImportTask.id == task_id, ImportTask.status == "queued")
+            .with_for_update()
+        )
+        if not task:
+            return
+        item = morning_import_item(db, task)
+        if item and (hold := morning_fallback_hold(item.config, now())) and not explicit_retry(
+            db, task, "import.retry"
+        ):
+            task.status, task.error, task.finished_at = "failed", hold, now()
+            db.commit()
+            return
         claimed = db.execute(
             update(ImportTask)
             .where(ImportTask.id == task_id, ImportTask.status == "queued")
@@ -127,9 +162,17 @@ def import_document(task_id: str):
         db.commit()
         if claimed.rowcount != 1:
             return
-        url = db.get(ImportTask, task_id).url
     try:
-        raw, media, final_url, parsed = resolve_paper(url, download(url), download)
+        with SessionLocal() as db:
+            task = db.get(ImportTask, task_id)
+            url = task.url
+            fetch = download
+            if item := morning_import_item(db, task):
+                plan = db.get(CollectionPlan, item.plan_id)
+                if not plan.enabled or plan.config["url"] != item.config["url"]:
+                    raise ImportFailure("相近主题的采集来源已变更或暂停，需重新核对")
+                fetch = partial(download, origin=urlsplit(plan.config["url"]).netloc)
+        raw, media, final_url, parsed = resolve_paper(url, fetch(url), fetch)
         # A concurrent import of the same source may win a uniqueness constraint.
         for attempt in range(2):
             with SessionLocal() as db:
@@ -203,6 +246,8 @@ def run_generation(task, run_dir):
     reject_on_worker_lost=False,
 )
 def generate_article(task_id: str):
+    from .collection import morning_fallback_hold
+
     # A host-wide application lock also covers accidental duplicate worker processes.
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     with (settings.data_dir / "generation.lock").open("a") as lock:
@@ -212,6 +257,28 @@ def generate_article(task_id: str):
             generate_article.apply_async(args=[task_id], countdown=15, retry=False)
             return
         with SessionLocal() as db:
+            task = db.scalar(
+                select(GenerationTask)
+                .where(GenerationTask.id == task_id, GenerationTask.status == "queued")
+                .with_for_update()
+            )
+            if not task:
+                return
+            if task.source_snapshot.get("morning_fallback") and task.source_snapshot.get(
+                "morning_fallback_automatic", task.request_key.startswith("collection-generate:")
+            ):
+                # The originating collection item identifies the admission day, even when others reuse the task.
+                origin_id = task.request_key.removeprefix("collection-generate:")
+                item = db.get(CollectionItem, origin_id)
+                hold = (
+                    morning_fallback_hold(item.config, now())
+                    if item else "相近主题缺少对应采集记录，需人工核对"
+                )
+                if hold and not explicit_retry(db, task, "generation.retry"):
+                    task.status, task.error_code = "failed", "morning_fallback_hold"
+                    task.error, task.finished_at = hold, now()
+                    db.commit()
+                    return
             claimed = db.execute(
                 update(GenerationTask)
                 .where(GenerationTask.id == task_id, GenerationTask.status == "queued")
