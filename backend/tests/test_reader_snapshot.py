@@ -7,13 +7,14 @@ from pathlib import Path
 from threading import Thread
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from fastapi.encoders import jsonable_encoder
 import pytest
 
 from app.reader_snapshot import build_snapshot
-from conftest import sign_in
+from conftest import full_content, sign_in
 from test_digests import create, execute, published  # noqa: F401
 
 
@@ -22,6 +23,72 @@ spec = util.spec_from_file_location(
 )
 replica = util.module_from_spec(spec)
 spec.loader.exec_module(replica)
+
+
+def test_article_search_matches_visible_text_on_origin_and_format_one_replica(parsed):
+    client, sessions, _, _, evidence = parsed
+    content = full_content(evidence["id"])
+    content["title"] = "转速匹配振动监测"
+    content["publisher"] = "IEC 试验室"
+    content["summary"]["insight"] = "适用于健康参考初筛"
+    content["reading"]["blocks"].extend(
+        [
+            {"type": "list", "items": ["单独记录设备工况"], "evidence_ids": [evidence["id"]]},
+            {
+                "type": "table",
+                "headers": ["参考范围"],
+                "rows": [["测试样品批次"]],
+                "evidence_ids": [evidence["id"]],
+            },
+        ]
+    )
+    created = client.post("/api/admin/articles", json={"event_key": "reader-search", "content": content})
+    created.raise_for_status()
+    article = created.json()
+    route = "/api/admin/articles/" + article["id"]
+    response = client.post(
+        route + "/publish", json={"expected_revision": article["revision"], "evidence_reviewed": True}
+    )
+    assert response.is_success, response.text
+    published_article = client.get(route).json()
+    draft = dict(published_article["content"], title="draft-only-search-marker")
+    response = client.put(route, json={"expected_revision": published_article["revision"], "content": draft})
+    assert response.is_success, response.text
+
+    with sessions() as db:
+        snapshot = jsonable_encoder(build_snapshot(db))
+    assert snapshot["format"] == 1
+    status, _ = replica.public_result({**snapshot, "archive_search": True}, "/api/reader/articles?q=IEC")
+    assert status == 418
+    client.post("/api/auth/logout").raise_for_status()
+    queries = {
+        "转速匹配振动监测": 1,
+        " iec ": 1,
+        "健康参考初筛": 1,
+        "400 Hz": 1,
+        "设备工况": 1,
+        "参考范围": 1,
+        "样品批次": 1,
+        "振动与 PHM": 1,
+        "ANOMALY DETECTION": 1,
+        "title": 0,
+        "publisher": 0,
+        "paragraph": 0,
+        "evidence_ids": 0,
+        evidence["id"]: 0,
+        "draft-only-search-marker": 0,
+    }
+    for username in (None, "reader"):
+        if username:
+            sign_in(client, username)
+        for term, total in queries.items():
+            path = "/api/reader/articles?" + urlencode({"q": term})
+            response = client.get(path)
+            response.raise_for_status()
+            status, result = replica.public_result(snapshot, path)
+            assert status == 200
+            assert response.json() == result
+            assert result["total"] == total, term
 
 
 def test_public_export_contains_only_visible_versions_and_removes_withdrawn_sources(published, monkeypatch):  # noqa: F811

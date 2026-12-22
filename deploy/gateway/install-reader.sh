@@ -11,9 +11,11 @@ reload() {
 }
 case "${1:-}" in
     stage)
+        test -r reader_search.py || { echo "部署目录缺少 reader_search.py" >&2; exit 1; }
         if ! getent passwd intel-reader >/dev/null; then
             useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin intel-reader
         fi
+        install -o root -g root -m 0644 reader_search.py "$root/reader_search.py"
         install -o root -g root -m 0644 reader_replica.py "$root/reader_replica.py"
         install -o root -g root -m 0644 industrial-intel-reader*.service industrial-intel-reader-refresh.timer /etc/systemd/system/
         systemctl daemon-reload

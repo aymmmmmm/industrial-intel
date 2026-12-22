@@ -16,6 +16,7 @@ from .config import PROJECT_ROOT
 from .content import article_data
 from .db import get_db
 from .models import Article, ArticleVersion, Member, ReaderArticleState, ReaderPreferences, TopicFollow, now
+from .reader_search import alias_topic_ids, article_matches
 from .schemas import StrictModel
 
 router = APIRouter(prefix="/api/reader")
@@ -160,6 +161,7 @@ def articles(
     member_states = states(db, member)
     rows = []
     term = q.strip().casefold()
+    aliases = alias_topic_ids(term, TOPIC_RULES)
     for article, version in records(db):
         c, state = version.content, member_states.get(article.id)
         if category and c["category"] != category:
@@ -171,12 +173,8 @@ def articles(
             continue
         if collection == "history" and not (state and state.read_at):
             continue
-        searchable = json.dumps(c, ensure_ascii=False) + " " + " ".join(t["name"] for t in topics)
-        if term and term not in searchable.casefold():
-            # Product aliases resolve to the same matching published articles.
-            matches = {r["id"] for r in TOPIC_RULES if any(term in x.casefold() for x in r["terms"])}
-            if not matches.intersection(t["id"] for t in topics):
-                continue
+        if term and not article_matches(term, c, topics, aliases):
+            continue
         rows.append((article, version, state))
     if collection:
         rows.sort(

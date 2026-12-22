@@ -16,7 +16,7 @@
 
 ## 安装和回退
 
-把本目录中的 `reader_replica.py`、`install-reader.sh`、三个 `industrial-intel-reader*` 单元及 `nginx-public.conf` 复制到现有云网关的 `/opt/industrial-intel/reader-deploy/`。在云主机执行以下命令。
+把本目录中的 `reader_replica.py`、`install-reader.sh`、三个 `industrial-intel-reader*` 单元及 `nginx-public.conf`，与 `backend/app/reader_search.py` 一起复制到云网关的 `/opt/industrial-intel/reader-deploy/`。搜索文件与副本服务在同一目录交付。在云主机执行以下命令。
 
 ```sh
 cd /opt/industrial-intel/reader-deploy

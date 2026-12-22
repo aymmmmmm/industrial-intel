@@ -6,6 +6,7 @@ import fcntl
 import gzip
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib.util import module_from_spec, spec_from_file_location
 import io
 import json
 import os
@@ -24,6 +25,20 @@ MAX_RAW = 48 * 1024 * 1024
 MAX_WIRE = 32 * 1024 * 1024
 TOKEN = r"[A-Za-z0-9_-]{1,64}"
 ORIGIN = (418, {"detail": "请查询源服务"})
+
+
+def load_search_rules():
+    script = Path(__file__).resolve()
+    rules = script.with_name("reader_search.py")
+    if not rules.is_file():
+        rules = script.parents[2] / "backend" / "app" / "reader_search.py"
+    spec = spec_from_file_location("reader_search", rules)
+    search = module_from_spec(spec)
+    spec.loader.exec_module(search)
+    return search
+
+
+search = load_search_rules()
 
 
 def unpack(raw):
@@ -134,7 +149,7 @@ def public_result(snap, target):
         if term and snap["archive_search"]:
             return ORIGIN
         rows = []
-        aliases = {r["id"] for r in snap["aliases"] if term and any(term in t.casefold() for t in r["terms"])}
+        aliases = search.alias_topic_ids(term, snap["aliases"])
         for row in snap["articles"]:
             card = row["card"]
             topics = row["topics"]
@@ -143,14 +158,8 @@ def public_result(snap, target):
                 continue
             if query.get("topic_id") and query["topic_id"] not in ids:
                 continue
-            if term and not aliases.intersection(ids):
-                searchable = (
-                    json.dumps(row["detail"]["content"], ensure_ascii=False)
-                    + " "
-                    + " ".join(t["name"] for t in topics)
-                )
-                if term not in searchable.casefold():
-                    continue
+            if term and not search.article_matches(term, row["detail"]["content"], topics, aliases):
+                continue
             rows.append(card)
         return read_page(rows, query)
     if path == "/api/reader/topics" and query.keys() <= {"facet", "q"}:
