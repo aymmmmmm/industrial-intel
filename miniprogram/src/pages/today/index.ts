@@ -34,8 +34,23 @@ interface Refresh {
   stamp: string;
   session: number;
   category: string;
+  day: string;
 }
 const refreshes = new WeakMap<object, Refresh>();
+type RecentDaily = { id: string; day: string };
+const MAX_ORIGINAL_AGE = 7 * 24 * 60 * 60 * 1000;
+
+function beijingDay(at = Date.now()) {
+  return dateLabel(new Date(at).toISOString());
+}
+
+function dateOnlyTime(value?: string | null) {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value
+    ? time
+    : NaN;
+}
 
 function withReaderState(items: Article[], overview: Overview | null) {
   return items.map((item) => ({
@@ -44,18 +59,35 @@ function withReaderState(items: Article[], overview: Overview | null) {
   }));
 }
 
-async function readDaily() {
+async function readDaily(day: string) {
   const reports = await request<List<ReportCard>>(
     "/digests?kind=daily&compact=true&limit=1",
   );
+  const empty = {
+    daily: null,
+    dailyItems: [],
+    recentDaily: null,
+    dailyOutdated: false,
+  };
   const latest = reports.items[0];
-  if (!latest) return { daily: null, dailyItems: [] };
+  if (!latest || beijingDay() !== day) return empty;
+  const recentDaily = { id: latest.id, day: dateLabel(latest.window_end) };
+  if (recentDaily.day !== day) return { ...empty, recentDaily };
   const full = await request<Report>(
     "/digests/" + encodeURIComponent(latest.id),
   );
+  const sources = new Map(full.sources.map((article) => [article.id, article]));
+  const cutoff = dateOnlyTime(day);
+  const dailyOutdated = full.content.themes.some((theme) =>
+    theme.article_ids.some((id) => {
+      const age = cutoff - dateOnlyTime(sources.get(id)?.content.source_date);
+      return !(age >= 0 && age <= MAX_ORIGINAL_AGE);
+    }),
+  );
+  if (dailyOutdated) return { ...empty, recentDaily, dailyOutdated };
   const dailyItems = full.content.themes.flatMap((theme) =>
     theme.article_ids
-      .map((id) => full.sources.find((article) => article.id === id))
+      .map((id) => sources.get(id))
       .filter((article): article is Article => !!article)
       .map((article) =>
         card({
@@ -71,6 +103,7 @@ async function readDaily() {
       ),
   );
   return {
+    ...empty,
     daily: {
       ...latest,
       period: period(latest.window_start, latest.window_end),
@@ -82,7 +115,7 @@ async function readDaily() {
 Component({
   data: {
     ...statusData,
-    mode: "latest",
+    mode: "daily",
     signedIn: false,
     category: "",
     categories,
@@ -91,10 +124,12 @@ Component({
     overview: null as Overview | null,
     overviewError: "",
     daily: null as ReportCard | null,
+    recentDaily: null as RecentDaily | null,
+    dailyOutdated: false,
     dailyReady: false,
     dailyLoading: false,
     dailyError: "",
-    today: dateLabel(new Date().toISOString()),
+    today: beijingDay(),
     pageLoading: false,
     dailyItems: [] as Article[],
   },
@@ -102,18 +137,19 @@ Component({
     ...scrollMethods,
     async showCached(force = false) {
       const saved = refreshes.get(this);
-      if (force) invalidateReads();
       if (
         force ||
         !saved ||
+        saved.day !== beijingDay() ||
         saved.stamp !== cacheStamp() ||
         saved.category !== this.data.category ||
         Date.now() - saved.at >= CACHE_MS ||
         this.data.authRequired ||
-        this.data.overviewError ||
-        (this.data.mode === "latest" ? this.data.error : this.data.dailyError)
+        (this.data.mode === "latest"
+          ? this.data.error || this.data.overviewError
+          : this.data.dailyError)
       ) {
-        await this.refresh();
+        await this.refresh(force);
       }
       this.restoreScroll();
     },
@@ -136,6 +172,8 @@ Component({
           dailyLoading: false,
           dailyError: this.data.error,
           overviewError: "",
+          recentDaily: null,
+          dailyOutdated: false,
         });
         return;
       }
@@ -154,7 +192,10 @@ Component({
         this.setData({
           dailyLoading: false,
           dailyError: message,
-          ...(retain ? {} : { daily: null, dailyItems: [], dailyReady: false }),
+          ...(retain ? {} : {
+            daily: null, dailyItems: [], dailyReady: false,
+            recentDaily: null, dailyOutdated: false,
+          }),
         });
       } else {
         this.setData({
@@ -163,13 +204,18 @@ Component({
         });
       }
     },
-    async refresh() {
+    async refresh(force = false) {
       const saved = refreshes.get(this);
+      const at = Date.now();
+      const day = beijingDay(at);
+      const newDay = !!saved && saved.day !== day;
+      if (force || newDay) invalidateReads();
       const current = {
-        at: Date.now(),
+        at,
         stamp: cacheStamp(),
         session: sessionStamp(),
         category: this.data.category,
+        day,
       };
       refreshes.set(this, current);
       const newSession = saved?.session !== current.session;
@@ -178,9 +224,11 @@ Component({
         ...(newSession || saved?.category !== current.category
           ? { items: [], total: 0, hasContent: false, scrollTop: 0 }
           : {}),
-        ...(newSession
-          ? { overview: null, daily: null, dailyItems: [], dailyReady: false }
-          : {}),
+        ...(newSession ? { overview: null } : {}),
+        ...(newSession || newDay ? {
+          daily: null, dailyItems: [], dailyReady: false,
+          recentDaily: null, dailyOutdated: false,
+        } : {}),
         loading: true,
         dailyLoading: true,
         pageLoading: false,
@@ -188,14 +236,15 @@ Component({
         dailyError: "",
         overviewError: "",
         authRequired: false,
-        today: dateLabel(new Date().toISOString()),
+        today: day,
       });
       const run = async (section: Section, load: () => Promise<void>) => {
         try {
           await load();
         } catch (error) {
-          if (refreshes.get(this) === current)
-            this.sectionFailure(section, error);
+          if (refreshes.get(this) !== current) return;
+          if (section === "daily" && beijingDay() !== day) await this.refresh();
+          else this.sectionFailure(section, error);
         }
       };
       const isCurrent = () =>
@@ -215,17 +264,18 @@ Component({
             });
         }),
         run("daily", async () => {
-          const result = await readDaily();
-          if (isCurrent())
-            this.setData({
-              daily: result.daily,
-              dailyItems: withReaderState(
-                result.dailyItems,
-                this.data.overview,
-              ),
-              dailyReady: true,
-              dailyLoading: false,
-            });
+          const result = await readDaily(day);
+          if (!isCurrent()) return;
+          if (beijingDay() !== day) {
+            await this.refresh();
+            return;
+          }
+          this.setData({
+            ...result,
+            dailyItems: withReaderState(result.dailyItems, this.data.overview),
+            dailyReady: true,
+            dailyLoading: false,
+          });
         }),
         run("overview", async () => {
           const overview = await request<Overview>("/reader/overview");
@@ -273,9 +323,9 @@ Component({
     },
     async changeMode(event: Tap) {
       const mode = event.currentTarget.dataset.id;
-      if (mode === this.data.mode) return;
-      this.setData({ mode });
-      if (mode === "latest") await this.showCached();
+      if (mode !== this.data.mode) this.setData({ mode });
+      if (mode === "latest" || this.data.today !== beijingDay())
+        await this.showCached();
     },
     async changeCategory(event: Tap) {
       const category = event.currentTarget.dataset.id;

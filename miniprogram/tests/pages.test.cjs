@@ -83,6 +83,7 @@ test("anonymous reader sees the publication count without a personal unread tota
     ? {total: 3, unread: 3} : {items: [], total: 0});
   const page = mount("today");
   await page.instance.onShow();
+  await page.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
   assert.match(page.dom.textContent, /3 篇已发布/);
   assert.doesNotMatch(page.dom.textContent, /篇未读/);
 });
@@ -160,10 +161,11 @@ test("empty server data is rendered without prototype sample counts", async () =
     );
   const today = mount("today");
   await today.instance.onShow();
+  assert.match(today.dom.textContent, /今日暂无摘要/);
+  assert.doesNotMatch(today.dom.textContent, /查看最近一期/);
+  await today.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
   assert.match(today.dom.textContent, /暂无已发布文章/);
   assert.equal(today.data.total, 0);
-  today.instance.changeMode({ currentTarget: { dataset: { id: "daily" } } });
-  assert.match(today.dom.textContent, /暂无已发布日报/);
   const weekly = mount("weekly");
   await weekly.instance.onShow();
   assert.match(weekly.dom.textContent, /暂无已发布周报/);
@@ -1214,14 +1216,15 @@ test("guest personal actions open login and preserve the reading screen", async 
   assert.equal(t.data.hasContent, true);
 });
 
-test("today lists all recent publications and preserves the daily source selection", async () => {
+test("today defaults to the current digest and all articles retain category selection", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-24T01:00:00Z"));
   const section = { lead: "摘要", blocks: [] };
   const entry = (id, category) => ({
     id, version: 1, sources: [],
-    content: { title: id, category, summary: {}, reading: section, insight: section },
+    content: { title: id, category, source_date: "2026-11-17", summary: {}, reading: section, insight: section },
   });
   const articles = [entry("TPT", "phm"), entry("Seeq", "analytics")];
-  const date = "2026-11-23T09:15:00Z";
+  const date = "2026-11-23T16:15:00Z";
   handler = (o) => {
     if (o.url.endsWith("/overview")) return ok(o, {total: 2, unread: 2});
     if (o.url.includes("/digests?")) return ok(o, {items: [{id: "d", window_start: date, window_end: date}]});
@@ -1233,7 +1236,13 @@ test("today lists all recent publications and preserves the daily source selecti
   };
   const page = mount("today");
   await page.instance.onShow();
-  assert.equal(page.data.mode, "latest");
+  assert.equal(page.data.mode, "daily");
+  assert.equal(page.data.today, "2026-11-24");
+  assert.match(page.dom.textContent, /今日摘要/);
+  assert.match(page.dom.textContent, /全部文章/);
+  assert.doesNotMatch(page.dom.textContent, /篇已发布|TPT/);
+  assert.match(page.dom.textContent, /Seeq/);
+  await page.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
   assert.match(page.dom.textContent, /Seeq/);
   assert.match(page.dom.textContent, /TPT/);
   assert.match(page.dom.textContent, /时序分析/);
@@ -1245,7 +1254,8 @@ test("today lists all recent publications and preserves the daily source selecti
   assert.doesNotMatch(page.dom.textContent, /TPT/);
 });
 
-test("today renders new articles before the daily detail arrives and retains the previous daily on timeout", async () => {
+test("all articles render before daily detail arrives and the same-day digest survives a timeout", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-24T01:00:00Z"));
   const date = "2026-11-23T16:05:00Z";
   const section = {lead: "阶段摘要", blocks: []};
   const daily = {id: "daily", title: "已发布日报", window_start: date, window_end: date};
@@ -1264,6 +1274,7 @@ test("today renders new articles before the daily detail arrives and retains the
   };
   const page = mount("today");
   await page.instance.onShow();
+  await page.instance.changeMode({ currentTarget: { dataset: { id: "latest" } } });
   title = "刚发布的文章";
   delayDaily = true;
   const refresh = page.instance.onPullDownRefresh();
@@ -1285,7 +1296,7 @@ test("today renders new articles before the daily detail arrives and retains the
 
 test("daily remains readable when latest and overview fail, and switching to expired latest fetches new articles", async () => {
   const now = Date.now;
-  let time = now(), failure = true, title = "第一篇", listRequests = 0;
+  let time = Date.parse("2026-11-24T00:50:00Z"), failure = true, title = "第一篇", listRequests = 0;
   const date = "2026-11-24T00:30:00Z";
   Date.now = () => time;
   try {
@@ -1303,6 +1314,9 @@ test("daily remains readable when latest and overview fail, and switching to exp
     const page = mount("today");
     const select = (id) => page.instance.changeMode({currentTarget: {dataset: {id}}});
     await page.instance.onShow();
+    assert.match(page.dom.textContent, /日报可读/);
+    assert.doesNotMatch(page.dom.textContent, /文章统计：请求超时/);
+    await select("latest");
     assert.match(page.dom.textContent, /服务器暂时不可用/);
     assert.match(page.dom.textContent, /文章统计：请求超时/);
     assert.doesNotMatch(page.dom.textContent, /暂无已发布文章/);
@@ -1326,6 +1340,97 @@ test("daily remains readable when latest and overview fail, and switching to exp
     Date.now = now;
   }
 });
+
+test("a previous-day digest offers a button without downloading its detail or rendering its title", async (t) => {
+  t.mock.method(Date, "now", () => Date.parse("2026-11-27T00:45:00Z"));
+  const cutoff = "2026-11-26T15:59:59Z";
+  const requests = [];
+  handler = (o) => {
+    requests.push(o.url);
+    if (o.url.includes("/digests?")) {
+      return ok(o, { items: [{ id: "previous", title: "旧日报正文", window_end: cutoff }] });
+    }
+    return ok(o, o.url.endsWith("/overview") ? { total: 0 } : { items: [], total: 0 });
+  };
+  const page = mount("today");
+  await page.instance.onShow();
+  assert.match(page.dom.textContent, /今日暂无摘要/);
+  assert.match(page.dom.textContent, /最近一期：2026-11-26/);
+  assert.doesNotMatch(page.dom.textContent, /旧日报正文/);
+  assert.equal(requests.some((url) => url.endsWith("/digests/previous")), false);
+  const customEvent = global.CustomEvent;
+  global.CustomEvent = dom.window.CustomEvent;
+  t.after(() => { global.CustomEvent = customEvent; });
+  page.querySelector(".empty-action").dispatchEvent("tap");
+  await simulate.sleep(0);
+  assert.equal(navigation, "/pages/report/index?id=previous");
+});
+
+for (const [scenario, dates] of [
+  ["old originals", ["2026-11-18", "2026-11-13"]],
+  ["one old original", ["2026-11-26", "2026-11-13"]],
+  ["missing original date", ["2026-11-27", null]],
+  ["invalid original date", ["2026-11-27", "2026-11-32"]],
+  ["future original", ["2026-11-27", "2026-11-28"]],
+])
+  test(`today keeps a digest with ${scenario} out of the default preview`, async (t) => {
+    t.mock.method(Date, "now", () => Date.parse("2026-11-27T03:00:00Z"));
+    const cutoff = "2026-11-27T02:27:00Z";
+    const section = { lead: "旧内容", blocks: [] };
+    const sources = dates.map((source_date, index) => ({
+      id: `source-${index}`,
+      content: { title: `旧稿${index}`, category: "phm", source_date },
+    }));
+    handler = (o) => {
+      if (o.url.includes("/digests?")) {
+        return ok(o, { items: [{ id: "interim", title: "今天发布的阶段摘要", window_end: cutoff }] });
+      }
+      if (o.url.endsWith("/digests/interim")) {
+        return ok(o, {
+          sources,
+          content: { themes: [{ article_ids: sources.map(({ id }) => id), reading: section, insight: section }] },
+        });
+      }
+      return ok(o, o.url.endsWith("/overview") ? { total: 0 } : { items: [], total: 0 });
+    };
+    const page = mount("today");
+    await page.instance.onShow();
+    assert.match(page.dom.textContent, /今日暂无符合时效的摘要/);
+    assert.match(page.dom.textContent, /查看最近一期/);
+    assert.doesNotMatch(page.dom.textContent, /今天发布的阶段摘要|旧稿0/);
+    assert.equal(page.data.recentDaily.id, "interim");
+  });
+
+for (const offline of [false, true])
+  test(`Beijing midnight clears yesterday's preview even within cache time (${offline ? "offline" : "online"})`, async (t) => {
+    const cutoff = "2026-11-26T15:59:00Z";
+    let now = Date.parse("2026-11-26T15:59:30Z");
+    let listings = 0, details = 0;
+    t.mock.method(Date, "now", () => now);
+    handler = (o) => {
+      if (o.url.includes("/digests?")) {
+        listings++;
+        if (offline && listings === 2) return o.fail({ errMsg: "request:fail timeout" });
+        return ok(o, { items: [{ id: "prior", title: "跨日前的摘要", window_start: cutoff, window_end: cutoff }] });
+      }
+      if (o.url.endsWith("/digests/prior")) {
+        details++;
+        return ok(o, { sources: [], content: { themes: [] } });
+      }
+      return ok(o, o.url.endsWith("/overview") ? { total: 0 } : { items: [], total: 0 });
+    };
+    const page = mount("today");
+    await page.instance.onShow();
+    assert.equal(page.data.today, "2026-11-26");
+    assert.match(page.dom.textContent, /跨日前的摘要/);
+    now += 31 * 1000;
+    await page.instance.onShow();
+    assert.equal(page.data.today, "2026-11-27");
+    assert.deepEqual([listings, details], [2, 1]);
+    assert.doesNotMatch(page.dom.textContent, /跨日前的摘要/);
+    assert.match(page.dom.textContent, offline ? /请求超时/ : /今日暂无摘要/);
+    if (offline) assert.doesNotMatch(page.dom.textContent, /今日暂无摘要/);
+  });
 
 test("versioned article figures share a same-origin request, credit the source and survive image failure", async () => {
   const {readPhoto} = require("../dist/lib/source-photo");

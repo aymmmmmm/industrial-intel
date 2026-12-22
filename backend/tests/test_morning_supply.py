@@ -18,7 +18,7 @@ from app.models import (
     ImportTask,
     PublicationPolicy,
 )
-from test_publication import create
+import test_publication
 
 AT = datetime(2026, 11, 27, 6, 50, tzinfo=digests.TZ)
 
@@ -29,6 +29,7 @@ def morning(admin, monkeypatch):
     monkeypatch.setattr(settings, "collection_enabled", True)
     monkeypatch.setattr(settings, "generation_enabled", True)
     monkeypatch.setattr(settings, "morning_supply_enabled", True)
+    monkeypatch.setattr(test_publication, "AT", AT)
     with sessions() as db:
         db.add(
             DigestSchedule(
@@ -213,20 +214,24 @@ def test_scope_and_source_error_are_visible(morning):
         assert morning_supply.inspect_supply(db, AT)["status"] == "inactive"
 
 
-def test_actual_approved_draft_counts_as_ready(morning, parsed):
+@pytest.mark.parametrize("age", [7, 8])
+def test_actual_approved_draft_counts_as_ready_only_if_recent(morning, parsed, age):
     _, sessions, _ = morning
     client, _, _, _, evidence = parsed
-    create(client, evidence["id"], "approved draft")
+    test_publication.create(client, evidence["id"], "approved draft", age=age)
     with sessions() as db:
         result = morning_supply.inspect_supply(db, AT)
-        assert result["status"] == "ready"
-        assert "通过审核" in result["message"]
+        if age == 7:
+            assert result["status"] == "ready" and result["stage"] == "ready_to_publish"
+        else:
+            assert result["status"] == "no_candidate"
 
 
-def test_actual_published_source_counts_only_before_cutoff(morning, parsed):
+@pytest.mark.parametrize("age", [7, 8])
+def test_actual_published_source_counts_only_if_recent_and_before_cutoff(morning, parsed, age):
     _, sessions, _ = morning
     client, _, _, _, evidence = parsed
-    article = create(client, evidence["id"], "published article", approve=False)
+    article = test_publication.create(client, evidence["id"], "published article", age=age, approve=False)
     response = client.post(
         f"/api/admin/articles/{article['id']}/publish",
         json={"expected_revision": article["revision"], "evidence_reviewed": True},
@@ -238,8 +243,10 @@ def test_actual_published_source_counts_only_before_cutoff(morning, parsed):
         entry = db.scalar(select(AuditEntry).where(AuditEntry.action == "article.publish"))
         entry.created_at = obj.first_published_at
         result = morning_supply.inspect_supply(db, AT)
-        assert result["status"] == "ready"
-        assert "已发布" in result["message"]
+        if age == 7:
+            assert result["status"] == "ready" and result["stage"] == "published"
+        else:
+            assert result["status"] == "no_candidate"
         entry.created_at = AT.replace(hour=8, minute=30)
         assert morning_supply.inspect_supply(db, AT)["status"] == "no_candidate"
 

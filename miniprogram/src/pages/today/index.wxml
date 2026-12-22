@@ -1,16 +1,16 @@
 <view class="head"
   ><view class="h1">{{today}}</view
-  ><view wx:if="{{overview}}" class="sub"
+  ><view wx:if="{{mode === 'latest' && overview}}" class="sub"
     >{{overview.total}} 篇已发布<text wx:if="{{signedIn}}"> · {{overview.unread}} 篇未读</text></view
   ></view
 >
 <view class="tabs">
-  <button class="tab {{mode === 'latest' ? 'active' : ''}}"
-    data-id="latest" bindtap="changeMode">最新文章</button>
   <button class="tab {{mode === 'daily' ? 'active' : ''}}"
-    data-id="daily" bindtap="changeMode">每日摘要</button>
+    data-id="daily" bindtap="changeMode">今日摘要</button>
+  <button class="tab {{mode === 'latest' ? 'active' : ''}}"
+    data-id="latest" bindtap="changeMode">全部文章</button>
 </view>
-<page-state wx:if="{{overviewError && !authRequired}}"
+<page-state wx:if="{{mode === 'latest' && overviewError && !authRequired}}"
   error="{{'文章统计：' + overviewError}}" has-content="{{!!overview}}" bindretry="retry" />
 <page-state
   loading="{{mode === 'latest' ? loading : dailyLoading}}"
@@ -28,19 +28,21 @@
       data-id="{{daily.id}}"
       bindtap="openReport"
     >
-      <view class="meta">最近已发布日报 · {{daily.period}}</view
+      <view class="meta">{{daily.period}}</view
       ><view class="h2">{{daily.title}}</view><view>{{daily.lead}}</view
       ><view class="meta"
         >{{daily.theme_count}} 条解读 · {{daily.article_count}} 篇文章</view
       ><view class="link">阅读全文 ›</view></button
     ><view wx:else class="empty"
-      ><view>暂无已发布日报</view
+      ><view>{{dailyOutdated ? '今日暂无符合时效的摘要' : '今日暂无摘要'}}</view
+      ><view wx:if="{{recentDaily}}" class="meta">最近一期：{{recentDaily.day}}</view
       ><button
+        wx:if="{{recentDaily}}"
         class="secondary empty-action"
-        data-id="latest"
-        bindtap="changeMode"
+        data-id="{{recentDaily.id}}"
+        bindtap="openReport"
       >
-        阅读最新文章
+        查看最近一期
       </button></view
     ><article-card
       wx:for="{{dailyItems}}"

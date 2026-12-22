@@ -24,6 +24,7 @@ Kind = Literal["daily", "weekly"]
 PROMPT_VERSION = "industrial-digest-v2"
 DAILY_PROMPT_VERSION = "industrial-digest-v3"
 DAILY_CARDS_VERSION = "reviewed-article-cards-v1"
+DAILY_SOURCE_MAX_AGE_DAYS = 7
 DAILY_WARNINGS_INSTRUCTIONS = (
     "\n日报的 warnings 只记录正文中仍未解决的具体问题。"
     "厂商自述、实验条件、证据范围和原始日期已在正文说明时，无需重复列入 warnings。"
@@ -317,6 +318,15 @@ def select_snapshot(db, kind, start, end, *, enforce_limits=True):
     return snapshot
 
 
+def daily_source_is_recent(article, cutoff):
+    try:
+        original_date = date.fromisoformat((article.get("content") or {}).get("source_date"))
+    except (TypeError, ValueError):
+        return False
+    day = utc(cutoff).astimezone(TZ).date()
+    return 0 <= (day - original_date).days <= DAILY_SOURCE_MAX_AGE_DAYS
+
+
 def only_morning_fallback(articles):
     return bool(articles) and all(
         article.get("morning_fallback") is True
@@ -526,17 +536,17 @@ def task_source(db, issue, automatic):
         seen = published_daily_events(db, issue)
         selected = []
         for article in source["articles"]:
-            if article["event_id"] in seen:
-                source["excluded"].append(
-                    {
-                        "id": article["id"],
-                        "title": article["content"]["title"],
-                        "reason": "同一事件已收录在重叠日报时段",
-                    }
-                )
+            if not daily_source_is_recent(article, issue.window_end):
+                reason = f"原始发布日期不在日报截止当日及之前 {DAILY_SOURCE_MAX_AGE_DAYS} 天内"
+            elif article["event_id"] in seen:
+                reason = "同一事件已收录在重叠日报时段"
             else:
                 seen.add(article["event_id"])
                 selected.append(article)
+                continue
+            source["excluded"].append(
+                {"id": article["id"], "title": article["content"]["title"], "reason": reason}
+            )
         source["articles"] = selected
     return source
 

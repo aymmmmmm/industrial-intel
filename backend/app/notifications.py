@@ -32,6 +32,9 @@ from .worker import celery
 
 router = APIRouter()
 Kind = Literal["daily", "weekly", "major"]
+BEIJING = ZoneInfo("Asia/Shanghai")
+DAILY_OTHER_DAY = "只发送北京时间本期当日的日报通知"
+DAILY_SOURCE_UNVERIFIED = "无法核对本期全部已收录原文，未发送日报通知"
 
 
 class DeliveryError(Exception):
@@ -322,15 +325,23 @@ def consent(
     return {"status": grant.status}
 
 
-def only_morning_fallback_report(db, version):
-    from .digests import only_morning_fallback
+def daily_rejection(db, issue, version, at):
+    from .digests import daily_source_is_recent, only_morning_fallback
 
+    if issue.window_end.astimezone(BEIJING).date() != at.astimezone(BEIJING).date():
+        return DAILY_OTHER_DAY
     task = db.get(DigestTask, version.task_id)
     if not task:
-        return False
+        return "缺少本期已发布版本的原文记录，未发送日报通知"
     included = {article_id for theme in version.content["themes"] for article_id in theme["article_ids"]}
     articles = [source for source in task.source_snapshot["articles"] if source["id"] in included]
-    return included == {article["id"] for article in articles} and only_morning_fallback(articles)
+    if not included or included != {article["id"] for article in articles}:
+        return DAILY_SOURCE_UNVERIFIED
+    if issue.edition == "interim" and only_morning_fallback(articles):
+        return "本期阶段摘要仅收录晨间补位稿，未发送微信通知"
+    if not all(daily_source_is_recent(article, issue.window_end) for article in articles):
+        return "本期有原文日期无法核对或不在期次当天及前七天内，未发送日报通知"
+    return None
 
 
 def target(db, kind, target_id, *, lock=False):
@@ -362,26 +373,30 @@ def target(db, kind, target_id, *, lock=False):
         page = "pages/report/index?id=" + target_id
     if not obj or obj.status != "published" or not version:
         return None
-    suppressed = False
-    if kind != "major":
-        from .digests import issue_data
+    if kind == "major":
+        return obj, version.content["title"], page, None
 
-        try:
-            issue_data(db, obj, public=True)
-        except HTTPException:
-            return None
-        suppressed = (
-            kind == "daily" and obj.edition == "interim" and only_morning_fallback_report(db, version)
-        )
-    return obj, version.content["title"], page, suppressed
+    from .digests import issue_data
+
+    try:
+        if kind == "daily" and (rejection := daily_rejection(db, obj, version, now())):
+            return obj, "", page, rejection
+        issue_data(db, obj, public=True)
+        return obj, version.content["title"], page, None
+    except HTTPException:
+        return None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        if kind != "daily":
+            raise
+        return obj, "", page, DAILY_SOURCE_UNVERIFIED
 
 
 def enqueue(db, kind, target_id):
     found = target(db, kind, target_id, lock=True)
     if not found:
         raise HTTPException(409, "只有已发布且来源可读的内容才能通知")
-    obj, title, page, suppressed = found
-    if suppressed:
+    obj, title, page, rejection = found
+    if rejection:
         return 0
     count = 0
     for member in db.scalars(
@@ -462,6 +477,46 @@ def retry(item_id: str, member: Member = Depends(require_admin), db: Session = D
     return {"status": item.status}
 
 
+def beijing_day(at):
+    start = at.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start, start + timedelta(days=1)
+
+
+def daily_slot_used(db, item, at):
+    start, end = beijing_day(at)
+    sent_at = func.coalesce(Notification.started_at, Notification.finished_at, Notification.created_at)
+    query = select(Notification.id).where(
+        Notification.member_id == item.member_id,
+        Notification.kind == "daily",
+        Notification.id != item.id,
+        Notification.status.in_(["sending", "sent", "unknown"]),
+        sent_at >= start,
+        sent_at < end,
+    )
+    return db.scalar(query.limit(1)) is not None
+
+
+def newer_daily_pending(db, item, issue, at):
+    _, end = beijing_day(at)
+    newer = db.scalars(
+        select(Notification.target_id)
+        .join(DigestIssue, DigestIssue.id == Notification.target_id)
+        .where(
+            Notification.member_id == item.member_id,
+            Notification.kind == "daily",
+            Notification.status.in_(["queued", "blocked"]),
+            DigestIssue.status == "published",
+            DigestIssue.window_end > issue.window_end,
+            DigestIssue.window_end < end,
+        )
+        .order_by(DigestIssue.window_end.desc())
+    )
+    for target_id in newer:
+        if (found := target(db, "daily", target_id)) and not found[-1]:
+            return True
+    return False
+
+
 def deliver(item_id):
     with SessionLocal() as db:
         member_id = db.scalar(select(Notification.member_id).where(Notification.id == item_id))
@@ -479,12 +534,19 @@ def deliver(item_id):
             item.status, item.error = "cancelled", "账号停用、偏好关闭或内容已撤回"
             db.commit()
             return
-        obj, title, page, suppressed = found
-        if suppressed:
-            item.status, item.error = "cancelled", "本期阶段摘要仅收录晨间补位稿，未发送微信通知"
-            item.finished_at = now()
-            db.commit()
-            return
+        obj, title, page, rejection = found
+        if item.kind == "daily":
+            at = now()
+            if not rejection and daily_slot_used(db, item, at):
+                rejection = "今天已有一条日报通知在发送、已发送或发送结果未知"
+            if rejection:
+                item.status, item.error, item.finished_at = "cancelled", rejection, at
+                db.commit()
+                return
+            if newer_daily_pending(db, item, obj, at):
+                item.error = "等待发送同一天较新的日报"
+                db.commit()
+                return
         if now() - item.created_at > timedelta(days=2 if item.kind != "weekly" else 8):
             item.status, item.error = "cancelled", "通知已过期，未发送旧内容"
             db.commit()
@@ -511,10 +573,18 @@ def deliver(item_id):
             item.status, item.error = "blocked", "等待发送配置、微信绑定或一次性订阅授权"
             db.commit()
             return
+        sending_at = now()
+        if (
+            item.kind == "daily"
+            and obj.window_end.astimezone(BEIJING).date() != sending_at.astimezone(BEIJING).date()
+        ):
+            item.status, item.error, item.finished_at = "cancelled", DAILY_OTHER_DAY, sending_at
+            db.commit()
+            return
         item.title, item.page = title, page
         item.target_version = obj.published_version
         item.grant_id, grant.status = grant.id, "reserved"
-        item.status, item.started_at, item.error = "sending", now(), None
+        item.status, item.started_at, item.error = "sending", sending_at, None
         item.attempts += 1
         db.commit()
         try:

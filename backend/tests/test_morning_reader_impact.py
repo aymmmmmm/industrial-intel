@@ -1,5 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -245,6 +247,204 @@ def test_mixed_interim_still_sends_daily_notification(timeline, wechat):
         assert (item.status, item.attempts, item.grant_id) == ("sent", 1, grant_id)
 
 
+def test_next_day_authorization_does_not_send_yesterdays_unread_digest(timeline, wechat):
+    publish_article(timeline, DIRECT_AT, adjacent=False)
+    (previous_id,) = run_digest_cycle(timeline, DIRECT_AT + timedelta(minutes=5))
+    notifications.tick.run()
+    with timeline.sessions() as db:
+        previous = db.scalar(select(Notification).where(Notification.target_id == previous_id))
+        previous_notification_id = previous.id
+        assert previous.status == "blocked" and previous.attempts == 0
+
+    timeline.clock.current = FRIDAY_CUTOFF.replace(hour=0, minute=1)
+    grant_id = authorize(timeline.client)
+    notifications.deliver(previous_notification_id)
+    assert wechat == []
+    with timeline.sessions() as db:
+        previous = db.get(Notification, previous_notification_id)
+        assert (previous.status, previous.attempts, previous.grant_id) == ("cancelled", 0, None)
+        assert previous.error == notifications.DAILY_OTHER_DAY
+        assert db.get(NotificationGrant, grant_id).status == "accepted"
+
+    publish_article(timeline, FRIDAY_CUTOFF - timedelta(minutes=15), adjacent=True)
+    (today_id,) = run_digest_cycle(timeline, FRIDAY_CUTOFF + timedelta(minutes=15))
+    notifications.tick.run()
+    assert wechat == [f"pages/report/index?id={today_id}"]
+    with timeline.sessions() as db:
+        assert db.get(NotificationGrant, grant_id).status == "consumed"
+
+
+@pytest.mark.parametrize("age", [7, 8, -1, None])
+def test_daily_send_rechecks_actual_published_sources_at_the_seven_day_boundary(timeline, wechat, age):
+    grant_id = authorize(timeline.client)
+    publish_article(timeline, DIRECT_AT, adjacent=False)
+    (issue_id,) = run_digest_cycle(timeline, DIRECT_AT + timedelta(minutes=5))
+    with timeline.sessions() as db:
+        issue = db.get(DigestIssue, issue_id)
+        published = digests.latest_version(db, issue)
+        task = db.get(models.DigestTask, published.task_id)
+        source = task.source_snapshot["articles"][0]
+        source_date = None if age is None else (DIRECT_AT.date() - timedelta(days=age)).isoformat()
+        task.source_snapshot = {
+            **task.source_snapshot,
+            "articles": [{**source, "content": {**source["content"], "source_date": source_date}}],
+        }
+        db.commit()
+
+    notifications.tick.run()
+    with timeline.sessions() as db:
+        item = db.scalar(select(Notification).where(Notification.target_id == issue_id))
+        grant = db.get(NotificationGrant, grant_id)
+        if age == 7:
+            assert wechat == [f"pages/report/index?id={issue_id}"]
+            assert (item.status, item.attempts, grant.status) == ("sent", 1, "consumed")
+        else:
+            assert wechat == []
+            assert (item.status, item.attempts, item.grant_id, grant.status) == (
+                "cancelled",
+                0,
+                None,
+                "accepted",
+            )
+            assert "前七天" in item.error
+
+
+def two_friday_notifications(timeline):
+    publish_article(timeline, FRIDAY_CUTOFF - timedelta(minutes=15), adjacent=True)
+    (scheduled_id,) = run_digest_cycle(timeline, FRIDAY_CUTOFF + timedelta(minutes=15))
+    publish_article(timeline, FRIDAY_CUTOFF + timedelta(hours=2), adjacent=False)
+    (interim_id,) = run_digest_cycle(timeline, FRIDAY_CUTOFF + timedelta(hours=2, minutes=5))
+    with timeline.sessions() as db:
+        ids = {
+            notice.target_id: notice.id
+            for notice in db.scalars(select(Notification).where(Notification.kind == "daily"))
+        }
+    return ids[scheduled_id], ids[interim_id], interim_id
+
+
+def test_same_day_backlog_prefers_the_newer_digest_and_preserves_the_extra_grant(timeline, wechat):
+    old_id, new_id, interim_id = two_friday_notifications(timeline)
+    first_grant = authorize(timeline.client)
+    timeline.clock.current += timedelta(seconds=1)
+    spare_grant = authorize(timeline.client)
+    notifications.deliver(old_id)
+    assert wechat == []
+    with timeline.sessions() as db:
+        old = db.get(Notification, old_id)
+        assert old.status == "queued" and old.error == "等待发送同一天较新的日报"
+
+    notifications.tick.run()
+    notifications.deliver(old_id)
+    assert wechat == [f"pages/report/index?id={interim_id}"]
+    with timeline.sessions() as db:
+        assert db.get(Notification, old_id).status == "cancelled"
+        assert db.get(Notification, new_id).status == "sent"
+        assert db.get(NotificationGrant, first_grant).status == "consumed"
+        assert db.get(NotificationGrant, spare_grant).status == "accepted"
+
+
+@pytest.mark.parametrize("snapshot", [{}, {"articles": None}, {"articles": [None]}])
+def test_malformed_historical_snapshot_is_cancelled_without_blocking_other_delivery(
+    timeline, wechat, snapshot
+):
+    old_id, new_id, interim_id = two_friday_notifications(timeline)
+    grant_id = authorize(timeline.client)
+    with timeline.sessions() as db:
+        old = db.get(Notification, old_id)
+        version = digests.latest_version(db, db.get(DigestIssue, old.target_id))
+        db.get(models.DigestTask, version.task_id).source_snapshot = snapshot
+        db.commit()
+
+    notifications.tick.run()
+    assert wechat == [f"pages/report/index?id={interim_id}"]
+    with timeline.sessions() as db:
+        old = db.get(Notification, old_id)
+        assert (old.status, old.attempts, old.grant_id) == ("cancelled", 0, None)
+        assert old.error == notifications.DAILY_SOURCE_UNVERIFIED
+        assert db.get(Notification, new_id).grant_id == grant_id
+
+
+def test_source_age_check_uses_only_articles_in_the_published_themes(timeline, wechat):
+    grant_id = authorize(timeline.client)
+    omitted_id = publish_article(timeline, ADJACENT_AT, adjacent=True)
+    retained_id = publish_article(timeline, DIRECT_AT, adjacent=False)
+    (issue_id,) = run_digest_cycle(timeline, DIRECT_AT + timedelta(minutes=5))
+    url = f"/api/admin/digests/{issue_id}"
+    issue = timeline.client.get(url).raise_for_status().json()
+    new_body = {
+        **issue["content"],
+        "themes": [theme for theme in issue["content"]["themes"] if retained_id in theme["article_ids"]],
+        "omitted_articles": [{"article_id": omitted_id, "reason": "原文超过本期时效"}],
+    }
+    updated = timeline.client.put(url, json={"expected_revision": issue["revision"], "content": new_body})
+    timeline.client.post(
+        url + "/publish",
+        json={"expected_revision": updated.raise_for_status().json()["revision"], "evidence_reviewed": True},
+    ).raise_for_status()
+    with timeline.sessions() as db:
+        version = digests.latest_version(db, db.get(DigestIssue, issue_id))
+        task = db.get(models.DigestTask, version.task_id)
+        original = task.source_snapshot
+        old_date = (DIRECT_AT.date() - timedelta(days=8)).isoformat()
+        task.source_snapshot = {
+            **original,
+            "articles": [
+                {**source, "content": {**source["content"], "source_date": old_date}}
+                if source["id"] == omitted_id
+                else source
+                for source in original["articles"]
+            ],
+        }
+        db.commit()
+
+    notifications.tick.run()
+    assert wechat == [f"pages/report/index?id={issue_id}"]
+    with timeline.sessions() as db:
+        assert db.get(NotificationGrant, grant_id).status == "consumed"
+
+
+@pytest.mark.parametrize("unknown", [False, True], ids=["already-sending", "outcome-unknown"])
+def test_a_daily_attempt_with_no_confirmed_failure_occupies_the_member_day(
+    timeline, wechat, monkeypatch, unknown
+):
+    old_id, new_id, _ = two_friday_notifications(timeline)
+    first_grant = authorize(timeline.client)
+    timeline.clock.current += timedelta(seconds=1)
+    spare_grant = authorize(timeline.client)
+    sending = Event()
+    finished = Event()
+    calls = []
+
+    def send(binding, grant, item):
+        calls.append(item.id)
+        sending.set()
+        if unknown:
+            raise notifications.DeliveryError("发送结果未知", uncertain=True)
+        assert finished.wait(timeout=10)
+
+    monkeypatch.setattr(notifications, "send_message", send)
+    if unknown:
+        notifications.deliver(new_id)
+        notifications.deliver(old_id)
+    else:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(notifications.deliver, new_id)
+            try:
+                assert sending.wait(timeout=10)
+                second = pool.submit(notifications.deliver, old_id)
+                second.result(timeout=10)
+            finally:
+                finished.set()
+            first.result(timeout=10)
+    assert calls == [new_id]
+    with timeline.sessions() as db:
+        old, new = db.get(Notification, old_id), db.get(Notification, new_id)
+        assert (old.status, old.attempts, old.grant_id) == ("cancelled", 0, None)
+        assert new.status == ("unknown" if unknown else "sent")
+        assert db.get(NotificationGrant, first_grant).status == "consumed"
+        assert db.get(NotificationGrant, spare_grant).status == "accepted"
+
+
 def test_suppression_follows_published_themes_and_frozen_fallback_flag(timeline, wechat):
     grant_id = authorize(timeline.client)
     adjacent_id = publish_article(timeline, ADJACENT_AT, adjacent=True)
@@ -274,7 +474,7 @@ def test_suppression_follows_published_themes_and_frozen_fallback_flag(timeline,
             "articles": [article for article in snapshot["articles"] if article["id"] == adjacent_id],
         }
         db.flush()
-        assert not notifications.target(db, "daily", interim_id)[-1]
+        assert "全部已收录原文" in notifications.target(db, "daily", interim_id)[-1]
         articles = [
             {
                 **article,

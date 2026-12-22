@@ -230,7 +230,7 @@ def _processing_state(db, at, drafts):
 def _published_supply(db, issue, start, at, covered):
     snap = digests.select_snapshot(db, "daily", start, at, enforce_limits=False)
     for article in snap["articles"]:
-        if article["event_id"] in covered:
+        if article["event_id"] in covered or not digests.daily_source_is_recent(article, issue.window_end):
             continue
         one_article = {**snap, "articles": [article]}
         checks = digests.source_checks(db, one_article)
@@ -276,7 +276,12 @@ def _inspect(db, at, schedule, *, lock=False):
     if publication.published_count(db, day) >= 3:
         return _record(day, "budget", "今日文章发布名额已用完", stage="publication"), None
     drafts = publication.rows(db, day)
-    if any(not reason and article.event_id not in covered for article, _, _, reason in drafts):
+    if any(
+        not reason
+        and article.event_id not in covered
+        and digests.daily_source_is_recent({"content": version.content}, cutoff)
+        for article, version, _, reason in drafts
+    ):
         return _record(day, "ready", "已有通过审核且可排期的稿件", stage="ready_to_publish"), None
     if not settings.collection_enabled or not settings.generation_enabled:
         return _record(day, "inactive", "采集或模型生成已暂停"), None

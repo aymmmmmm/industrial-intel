@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
@@ -69,7 +69,7 @@ def test_catchup_waits_for_eligible_regular_source_or_publication_close(parsed, 
         )
         db.commit()
 
-    expired_id = publish_at(parsed, "expired-source", DAY + timedelta(minutes=15), age=31)
+    expired_id = publish_at(parsed, "expired-source", DAY + timedelta(minutes=15), age=8)
     with sessions() as db:
         member = db.get(Member, ids["admin"])
         digest_worker.catchup_daily(db, None, member, config)
@@ -147,3 +147,35 @@ def test_morning_fallback_recognizes_legacy_snapshots():
     assert digests.only_morning_fallback([legacy])
     assert not digests.only_morning_fallback([])
     assert not digests.only_morning_fallback([legacy, {"content": {"basis": "原文说明"}}])
+
+
+def test_automatic_daily_age_limit_preserves_manual_and_weekly_selection(parsed, monkeypatch):
+    _, sessions, ids, _, _ = parsed
+    monkeypatch.setattr(settings, "generation_enabled", True)
+    published_at = DAY - timedelta(hours=2)
+    recent_id = publish_at(parsed, "day-seven", published_at, age=7)
+    older_id = publish_at(parsed, "day-eight", published_at, age=8)
+    start, end = DAY - timedelta(days=1), DAY.replace(hour=7).astimezone(timezone.utc)
+
+    with sessions() as db:
+        member = db.get(Member, ids["admin"])
+        issue, daily = digests.create_issue(db, "daily", start, end, member, automatic=True)
+        assert daily.status == "succeeded"
+        assert issue.window_end.date() != issue.window_end.astimezone(digests.TZ).date()
+        assert [article["id"] for article in daily.source_snapshot["articles"]] == [recent_id]
+        exclusion = daily.source_snapshot["excluded"][0]
+        assert exclusion["id"] == older_id and "7 天" in exclusion["reason"]
+        assert digests.latest_version(db, issue).content["themes"][0]["article_ids"] == [recent_id]
+
+        _, manual = digests.create_issue(db, "daily", start, DAY, member, edition="interim")
+        _, weekly = digests.create_issue(db, "weekly", start, end, member, automatic=True)
+        for task in (manual, weekly):
+            assert {article["id"] for article in task.source_snapshot["articles"]} == {recent_id, older_id}
+        assert db.get(Article, older_id).status == "published"
+
+
+@pytest.mark.parametrize(
+    "content", [{}, {"source_date": None}, {"source_date": "非法日期"}, {"source_date": "2026-11-27"}]
+)
+def test_daily_source_recency_rejects_unknown_or_future_original_date(content):
+    assert not digests.daily_source_is_recent({"content": content}, DAY)
