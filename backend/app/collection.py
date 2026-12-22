@@ -140,14 +140,24 @@ def extract_entries(raw, config, final_url):
             link = next(
                 (n.get("href") or n.text for n in links if n.get("rel", "alternate") == "alternate"), ""
             )
+            if not link or not link.strip():
+                continue
             published = txt("published") or txt("pubDate")
             if base.hostname == "rss.arxiv.org":
                 # RSS dates describe announcements, including replacements of older papers.
                 published = ""
                 paper = re.fullmatch(r"oai:arXiv.org:(.+v\d+)", txt("guid") or txt("id"))
-                if paper and link and urlsplit(link).hostname == "arxiv.org":
-                    identifier = urlsplit(link).path.removeprefix("/abs/")
-                    if re.sub(r"v\d+$", "", paper[1]) == re.sub(r"v\d+$", "", identifier):
+                if paper:
+                    try:
+                        link = canonical_url(urljoin(final_url, link))
+                    except ValueError:
+                        continue
+                    parts = urlsplit(link)
+                    identifier = parts.path.removeprefix("/abs/")
+                    if (
+                        parts.hostname == "arxiv.org"
+                        and re.sub(r"v\d+$", "", paper[1]) == re.sub(r"v\d+$", "", identifier)
+                    ):
                         link = "https://arxiv.org/abs/" + paper[1]
             entries.append((link, txt("title"), published, txt("summary") or txt("description")))
     else:
@@ -183,9 +193,12 @@ def extract_entries(raw, config, final_url):
             raise ImportFailure("栏目中未找到配置的文章链接，需检查页面结构")
     result, seen = [], set()
     for link, title, published, summary in entries:
-        if not link or not title:
+        if not link or not link.strip() or not title:
             continue
-        url = canonical_url(urljoin(final_url, link))
+        try:
+            url = canonical_url(urljoin(final_url, link))
+        except ValueError:
+            continue
         parts = urlsplit(url)
         # Redirects and article downloads are still validated by the public-address downloader.
         same_host = parts.hostname == base.hostname or {parts.hostname, base.hostname} <= {
@@ -393,16 +406,15 @@ def advance_item(db, item, plan, member, *, manual=False, event_owner=None, pres
         db.add(task)
         db.flush()
         item.import_id, item.status, item.reason = task.id, "importing", None
-        if item.config.get("adapter") == "discovery":
-            db.execute(
-                update(DiscoveryCandidate)
-                .where(
-                    DiscoveryCandidate.status == "imported",
-                    DiscoveryCandidate.original_url == item.url,
-                    DiscoveryCandidate.import_id.is_(None),
-                )
-                .values(import_id=task.id)
+        db.execute(
+            update(DiscoveryCandidate)
+            .where(
+                DiscoveryCandidate.status == "imported",
+                DiscoveryCandidate.original_url == item.url,
+                DiscoveryCandidate.import_id.is_(None),
             )
+            .values(import_id=task.id)
+        )
         imports.append(task.id)
     elif item.status == "importing":
         task = db.get(ImportTask, item.import_id)

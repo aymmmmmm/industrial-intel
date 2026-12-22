@@ -110,6 +110,85 @@ def test_feed_and_html_discovery():
         c.extract_entries(b"<html>changed</html>", config(), "https://source.example/news")
 
 
+def test_feed_collector_ignores_bad_links_without_losing_valid_articles(pipeline, monkeypatch):
+    client, sessions, _, _ = pipeline
+    feed_url = "https://source.example/feed"
+    cfg = {**config(), "url": feed_url, "adapter": "feed"}
+    plan_id = client.post(
+        "/api/admin/collection/plans", json={"name": "RSS test", "config": cfg, "enabled": True}
+    ).json()["id"]
+    raw = b"""<rss><channel>
+        <item><title>Valid article</title><link>https://source.example/posts/1</link></item>
+        <item><title>Contact</title><link>mailto:contact@source.example</link></item>
+        <item><title>Broken URL</title><link>https://[</link></item>
+        <item><title>Second article</title><link>/posts/2</link></item>
+    </channel></rss>"""
+    monkeypatch.setattr(cw, "download", lambda *a, **kw: (raw, "application/rss+xml", feed_url))
+    run = client.post(f"/api/admin/collection/plans/{plan_id}/check").json()
+    cw.collect_source.run(run["id"])
+    cw.reconcile()
+    with sessions() as db:
+        assert db.get(CollectionRun, run["id"]).status == "succeeded"
+        assert set(db.scalars(select(CollectionItem.url))) == {
+            "https://source.example/posts/1",
+            "https://source.example/posts/2",
+        }
+        assert db.scalar(select(func.count()).select_from(ImportTask)) == 2
+
+
+def test_json_ld_date_is_publication_only():
+    raw = b'<html><head><script type="application/ld+json">{"@graph":[{"@type":"WebSite","datePublished":"2000-01-01"},{"@type":"BlogPosting","datePublished":"2026-11-03","dateModified":"2026-11-04"}]}</script></head><body><article><p>A real industrial article with sufficient visible content for extraction.</p></article></body></html>'
+    assert parse_document(raw, "text/html")["published_date"].isoformat() == "2026-11-03"
+    raw = raw.replace(b'"datePublished":"2026-11-03",', b"")
+    assert parse_document(raw, "text/html")["published_date"] is None
+
+
+def test_pipeline_real_state_transitions_and_idempotency(pipeline, monkeypatch):
+    client, sessions, ids, plan_id = pipeline
+    discover(pipeline, monkeypatch)
+    import_items(pipeline, monkeypatch)
+    cw.reconcile()
+    cw.reconcile()
+    calls = []
+
+    def provider(binary, run_dir, model, effort, timeout):
+        import json
+
+        src = json.loads((run_dir / "source.json").read_text())
+        content = full_content("e1")
+        content["source_date"] = src["published_date"]
+        content["publisher"] = src["publisher"]
+        evidence = [
+            {"key": f"e{i}", "block_id": b["id"], "quote": b["text"], "claim": "原文事实", "conditions": ""}
+            for i, b in enumerate(src["blocks"][:3], 1)
+        ]
+        content["reading"]["blocks"][0]["evidence_ids"] = [e["key"] for e in evidence]
+        content["insight"]["blocks"][0]["evidence_ids"] = ["e1"]
+        calls.append((model, effort))
+        return {"content": content, "evidence": evidence, "warnings": []}, {
+            "input_tokens": 10,
+            "output_tokens": 20,
+        }
+
+    monkeypatch.setattr(worker, "run_codex", provider)
+    with sessions() as db:
+        task = db.scalar(select(GenerationTask))
+        tid = task.id
+    worker.generate_article.run(tid)
+    worker.generate_article.run(tid)
+    cw.reconcile()
+    discover(pipeline, monkeypatch)
+    with sessions() as db:
+        item = db.scalar(select(CollectionItem))
+        article = db.scalar(select(Article))
+        assert item.status == "draft" and article.status == "draft" and article.published_version is None
+        assert db.scalar(select(func.count()).select_from(GenerationTask)) == 1
+        assert db.scalar(select(func.count()).select_from(ImportTask)) == 1
+        assert db.scalar(select(CollectionBudget)).reserved == 1
+        assert calls == [("gpt-6.1-sol", "medium")]
+        assert client.get("/api/articles/" + article.id).status_code == 404
+
+
 def test_json_ld_date_is_publication_only():
     raw = b'<html><head><script type="application/ld+json">{"@graph":[{"@type":"WebSite","datePublished":"2000-01-01"},{"@type":"BlogPosting","datePublished":"2026-11-03","dateModified":"2026-11-04"}]}</script></head><body><article><p>A real industrial article with sufficient visible content for extraction.</p></article></body></html>'
     assert parse_document(raw, "text/html")["published_date"].isoformat() == "2026-11-03"

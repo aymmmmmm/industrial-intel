@@ -20,6 +20,7 @@ type Candidate = {
   status: string;
   listed_date: string | null;
   import_id: string | null;
+  import_status: string | null;
   review_note: string;
 };
 type Data = { searches: Search[]; candidates: Candidate[]; total: number };
@@ -191,7 +192,7 @@ export function DiscoveryPanel() {
             }}
           >
             <option value="pending">待核对</option>
-            <option value="imported">已导入</option>
+            <option value="imported">已确认收录</option>
             <option value="dismissed">已忽略</option>
           </select>
           <button
@@ -342,7 +343,16 @@ export function DiscoveryPanel() {
                   </button>
                 </>
               ) : (
-                <p>{c.status === "imported" ? "已登记原文" : "已忽略"}</p>
+                <p>
+                  {c.status === "dismissed"
+                    ? "已忽略"
+                    : {
+                        queued: "原文等待导入",
+                        processing: "正在导入原文",
+                        succeeded: "原文已导入",
+                        failed: "原文导入失败，请在原文导入页核对",
+                      }[c.import_status || ""] || "已确认，等待采集"}
+                </p>
               )}
             </div>
           </div>

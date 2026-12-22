@@ -64,6 +64,13 @@ def overview(
         .order_by(AuditEntry.created_at)
     ):
         notes[entry.target_id] = entry.details.get("note", "")
+    import_statuses = dict(
+        db.execute(
+            select(ImportTask.id, ImportTask.status).where(
+                ImportTask.id.in_([c.import_id for c in candidates if c.import_id])
+            )
+        ).all()
+    )
     return {
         "total": total,
         "offset": offset,
@@ -88,6 +95,7 @@ def overview(
         "candidates": [
             {
                 "review_note": notes.get(c.id, ""),
+                "import_status": import_statuses.get(c.import_id),
                 **{
                     k: getattr(c, k)
                     for k in (
@@ -179,6 +187,7 @@ def review(
                 listing=data.official_listing,
                 original=data.original_url,
                 category=search.category,
+                reopen=True,
             )
         except ImportFailure as exc:
             raise HTTPException(422, str(exc)) from None
@@ -298,17 +307,28 @@ def admit_known_announcements(db, search, member, hits):
         for candidate in matched:
             original = official.original_for_hit(candidate, listing, links)
             if original:
-                item = official.admit(
-                    db,
-                    candidate,
-                    member,
-                    publisher=plan.config["publisher"],
-                    listing=listing,
-                    original=original,
-                    category=search.category,
-                    proof=(links, raw),
-                    plan=plan,
+                candidate = db.scalar(
+                    select(DiscoveryCandidate)
+                    .where(DiscoveryCandidate.id == candidate.id, DiscoveryCandidate.status == "pending")
+                    .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
                 )
+                if not candidate:
+                    continue
+                try:
+                    item = official.admit(
+                        db,
+                        candidate,
+                        member,
+                        publisher=plan.config["publisher"],
+                        listing=listing,
+                        original=original,
+                        category=search.category,
+                        proof=(links, raw),
+                        plan=plan,
+                    )
+                except ImportFailure:
+                    continue
                 audit(
                     db,
                     member,

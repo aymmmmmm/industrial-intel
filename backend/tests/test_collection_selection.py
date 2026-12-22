@@ -153,6 +153,9 @@ def test_reviewed_official_listing_reenters_shared_selection(pipeline, monkeypat
     )
     assert client.post(review, json=data).status_code == 200
     assert client.post(review, json=data).status_code == 200
+    admitted = client.get("/api/admin/discovery?status=imported").json()["candidates"][0]
+    assert admitted["import_id"] is None
+    assert admitted["import_status"] is None
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(CollectionItem)) == 1
         assert db.scalar(select(func.count()).select_from(GenerationTask)) == 0
@@ -187,6 +190,121 @@ def test_reviewed_official_listing_reenters_shared_selection(pipeline, monkeypat
             c.import_id
             for c in db.scalars(select(DiscoveryCandidate).where(DiscoveryCandidate.status == "imported"))
         )
+
+
+def test_manual_approval_revives_keyword_filtered_article_once(pipeline, monkeypatch):  # noqa: F811
+    client, sessions, _, plan_id = pipeline
+    listing = "https://source.example/news"
+    original_url = "https://source.example/posts/release"
+    raw = b'<article><a href="/posts/release">Industrial analytics product release</a></article>'
+    monkeypatch.setattr(collection_worker, "download", lambda *args, **kwargs: (raw, "text/html", listing))
+    monkeypatch.setattr(discovery_official, "download", lambda *args, **kwargs: (raw, "text/html", listing))
+    monkeypatch.setattr(discovery, "SessionLocal", sessions)
+    monkeypatch.setattr(
+        discovery, "search_results", lambda *args: [{"url": original_url, "title": "Product release"}]
+    )
+    with sessions() as db:
+        plan = db.get(CollectionPlan, plan_id)
+        plan.config = {**plan.config, "keywords": ["vibration"]}
+        db.commit()
+    run = client.post(f"/api/admin/collection/plans/{plan_id}/check").json()
+    collection_worker.collect_source.run(run["id"])
+    with sessions() as db:
+        item = db.scalar(select(CollectionItem))
+        assert item.status == "skipped"
+        item_id = item.id
+    search_id = client.post(
+        "/api/admin/discovery/searches", json={"query": "industrial release", "category": "analytics"}
+    ).json()["id"]
+    discovery.run(search_id)
+    candidate_id = client.get("/api/admin/discovery").json()["candidates"][0]["id"]
+    review = f"/api/admin/discovery/candidates/{candidate_id}/review"
+    data = {"action": "admit_official", "publisher": "Example vendor", "official_listing": listing}
+    assert client.post(review, json={**data, "original_url": listing + "/wrong"}).status_code == 422
+    with sessions() as db:
+        assert db.get(CollectionItem, item_id).status == "skipped"
+        assert db.get(DiscoveryCandidate, candidate_id).status == "pending"
+        assert db.scalar(select(func.count()).select_from(ImportTask)) == 0
+    assert client.post(review, json={**data, "original_url": original_url}).status_code == 200
+    with sessions() as db:
+        assert db.get(CollectionItem, item_id).status == "discovered"
+        assert db.get(CollectionItem, item_id).config["category"] == "analytics"
+        assert db.scalar(select(func.count()).select_from(CollectionItem)) == 1
+    collection_worker.reconcile()
+    collection_worker.reconcile()
+    candidate = client.get("/api/admin/discovery?status=imported").json()["candidates"][0]
+    assert candidate["import_status"] == "queued"
+    import_id = candidate["import_id"]
+    assert import_id
+    assert client.post(review, json={**data, "original_url": original_url}).json()["import_id"] == import_id
+    import_items(pipeline, monkeypatch)
+    collection_worker.reconcile()
+    candidate = client.get("/api/admin/discovery?status=imported").json()["candidates"][0]
+    assert candidate["import_status"] == "succeeded"
+    with sessions() as db:
+        assert db.get(CollectionItem, item_id).import_id == import_id
+        assert db.scalar(select(func.count()).select_from(ImportTask)) == 1
+
+
+def test_concurrent_reviews_share_the_same_collection_item(pipeline, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    client, sessions, ids, _ = pipeline
+    if sessions.kw["bind"].dialect.name != "postgresql":
+        pytest.skip("Requires PostgreSQL row locks")
+    listing = "https://vendor.example/news"
+    original = "https://vendor.example/posts/release"
+    ready = Barrier(2)
+
+    def listing_links(verified_listing):
+        assert verified_listing == listing
+        ready.wait(timeout=5)
+        return {original: "Industrial analytics release"}, b"official collection listing"
+
+    monkeypatch.setattr(discovery_official, "listing_links", listing_links)
+    search_id = client.post(
+        "/api/admin/discovery/searches", json={"query": "industrial release", "category": "analytics"}
+    ).json()["id"]
+    with sessions() as db:
+        candidates = [
+            DiscoveryCandidate(
+                search_id=search_id,
+                identity_key=f"search-hit-{idx}",
+                title="Industrial analytics release",
+                url=f"https://vendor.example/search-result-{idx}",
+            )
+            for idx in range(2)
+        ]
+        db.add_all(candidates)
+        db.commit()
+        candidate_ids = [candidate.id for candidate in candidates]
+        member_id = ids["admin"]
+
+    def review_candidate(candidate_id):
+        from app.models import Member
+
+        with sessions() as db:
+            return discovery.review(
+                candidate_id,
+                discovery.Review(
+                    action="admit_official",
+                    publisher="Example vendor",
+                    official_listing=listing,
+                    original_url=original,
+                ),
+                db.get(Member, member_id),
+                db,
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(review_candidate, candidate_id) for candidate_id in candidate_ids]
+        assert [future.result(timeout=10)["status"] for future in futures] == ["imported", "imported"]
+    collection_worker.reconcile()
+    with sessions() as db:
+        assert db.scalar(select(func.count()).select_from(CollectionItem)) == 1
+        task_id = db.scalars(select(ImportTask.id)).one()
+        assert list(db.scalars(select(DiscoveryCandidate.import_id))) == [task_id, task_id]
 
 
 def test_two_urls_for_the_same_dated_release_require_matching_original_and_listing():

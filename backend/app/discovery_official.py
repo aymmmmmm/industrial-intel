@@ -6,6 +6,7 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from . import collection
 from .config import settings
@@ -41,7 +42,7 @@ def listing_links(listing):
             continue
         try:
             url = canonical_url(urljoin(final, node["href"]))
-        except ImportFailure:
+        except ValueError:
             continue
         title = node.get_text(" ", strip=True) or str(node.get("aria-label") or "")
         if len(title) > len(links.get(url, "")) and urlsplit(url).netloc == host and url != final:
@@ -62,7 +63,9 @@ def original_for_hit(candidate, listing, links):
     return matches[0] if len(matches) == 1 else None
 
 
-def admit(db, candidate, member, *, publisher, listing, original, category, proof=None, plan=None):
+def admit(
+    db, candidate, member, *, publisher, listing, original, category, proof=None, plan=None, reopen=False
+):
     listing, original = canonical_url(listing), canonical_url(original)
     if publisher_origin(listing) != publisher_origin(original) or original == listing:
         raise ImportFailure("公告栏目和原文须为同一发布机构官网的不同页面")
@@ -72,9 +75,25 @@ def admit(db, candidate, member, *, publisher, listing, original, category, proo
     publisher = publisher.strip()
     if not publisher:
         raise ImportFailure("请填写已核实的发布机构")
+    title = links[original]
+    for attempt in range(2):
+        try:
+            with db.begin_nested():
+                return _record_admission(
+                    db, candidate, member, listing, original, publisher, category, title, raw, plan, reopen
+                )
+        except IntegrityError:
+            if attempt:
+                raise
+            # Another source or reviewer may have recorded the same announcement.
+
+
+def _record_admission(db, candidate, member, listing, original, publisher, category, title, raw, plan, reopen):
     key = collection.identity(original)
-    item = db.scalar(select(CollectionItem).where(CollectionItem.identity_key == key))
-    if not item:
+    item = db.scalar(select(CollectionItem).where(CollectionItem.identity_key == key).with_for_update())
+    if item and item.status == "skipped" and (not reopen or item.import_id):
+        raise ImportFailure(item.reason or "该公告已被采集规则跳过，请核对原因")
+    if not item or item.status == "skipped":
         if not plan:
             # Keyed by the reviewed listing and topic; the same vendor may have separate newsrooms.
             name = (
@@ -108,16 +127,19 @@ def admit(db, candidate, member, *, publisher, listing, original, category, proo
         )
         db.add(run)
         db.flush()
-        item = CollectionItem(
-            plan_id=plan.id,
-            run_id=run.id,
-            config=plan.config,
-            identity_key=key,
-            url=original,
-            title=links[original],
-        )
-        db.add(item)
-        db.flush()
+        if not item:
+            item = CollectionItem(identity_key=key)
+            db.add(item)
+        # Preserve the identity while recording the verified source instead of the former listing filter.
+        item.plan_id, item.run_id, item.config = plan.id, run.id, plan.config
+        item.url, item.title, item.listed_date = original, title, None
+        item.status, item.reason, item.updated_at = "discovered", None, now()
+    elif not item.import_id:
+        current_plan = db.get(CollectionPlan, item.plan_id)
+        if not current_plan.enabled or not collection.valid_owner(db, current_plan):
+            raise ImportFailure("此公告原有采集来源已暂停或管理员已停用")
+        if item.status != "discovered":
+            raise ImportFailure(item.reason or "此公告仍需在采集列表中核对")
     # The normal collector schedules imports and performs the same eligibility, quota and generation checks.
     candidate.status, candidate.original_url, candidate.import_id = "imported", original, item.import_id
     return item
