@@ -50,6 +50,7 @@ celery.conf.update(
     beat_schedule={
         "auxiliary-review": {"task": "industrial_intel.auxiliary_review_tick", "schedule": 60.0},
         "article-publication": {"task": "industrial_intel.publication_tick", "schedule": 60.0},
+        "draft-cleanup": {"task": "industrial_intel.draft_cleanup_tick", "schedule": 3600.0},
         "notification-delivery": {"task": "industrial_intel.notification_tick", "schedule": 60.0},
         "article-figures": {
             "task": "industrial_intel.article_figures_tick", "schedule": 300.0, "options": {"expires": 290}

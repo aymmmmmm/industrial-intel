@@ -1,8 +1,22 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+
 from app import publication as p
 from app.generation import MORNING_FALLBACK_LABEL
-from app.models import Article, ArticleVersion, PublicationPolicy, PublicationReview
+from app.models import (
+    Article,
+    ArticleVersion,
+    AuditEntry,
+    EditorialReviewTask,
+    Event,
+    Evidence,
+    GenerationTask,
+    Member,
+    PublicationPolicy,
+    PublicationReview,
+)
 from conftest import full_content
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -162,3 +176,54 @@ def test_postgres_concurrent_runs_keep_daily_limit(parsed):
     assert sum(map(len, results)) == 3
     with sessions() as db:
         assert p.published_count(db, AT.date()) == 3
+
+
+def test_stale_drafts_are_deleted_and_their_source_is_not_written_again(parsed):
+    client, sessions, evidence = setup(parsed)
+    rows = {
+        name: create(client, evidence, name, approve=name != "waiting")
+        for name in ("published", "held", "waiting", "edited", "reviewing")
+    }
+    old = AT - p.DRAFT_RETENTION - timedelta(minutes=1)
+    with sessions() as db:
+        for name, row in rows.items():
+            article = db.get(Article, row["id"])
+            article.updated_at = AT - timedelta(days=6) if name == "edited" else old
+        article = db.get(Article, rows["published"]["id"])
+        article.status, article.published_version, article.first_published_at = "published", 1, old
+        db.get(PublicationReview, rows["held"]["id"]).decision = "hold"
+        member = db.scalar(select(Member))
+        common = {"requested_by": member.id, "provider": "internal", "model": "test", "reasoning_effort": "low"}
+        for name, status in (("reviewing", "queued"), ("held", "succeeded")):
+            db.add(
+                EditorialReviewTask(
+                    article_id=rows[name]["id"], version=1, status=status,
+                    source_snapshot={}, prompt="", output_schema={}, **common,
+                )
+            )
+        document = db.get(Evidence, evidence).document_version_id
+        task = GenerationTask(
+            document_version_id=document, article_id=rows["held"]["id"], request_key="written", status="succeeded",
+            source_snapshot={}, source_hash="", prompt="", prompt_hash="", prompt_version="test", output_schema={}, **common,
+        )
+        db.add(task)
+        db.commit()
+        events = db.scalar(select(func.count()).select_from(Event))
+
+        assert set(p.delete_stale_drafts(db, AT)) == {rows["held"]["id"], rows["waiting"]["id"]}
+        db.commit()
+        kept = {rows[name]["id"] for name in ("published", "edited", "reviewing")}
+        assert set(db.scalars(select(Article.id))) == kept
+        assert set(db.scalars(select(ArticleVersion.article_id))) == kept
+        assert db.get(PublicationReview, rows["held"]["id"]) is None
+        assert db.scalar(select(func.count()).select_from(Event)) == events
+        assert db.get(GenerationTask, task.id).article_id is None
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "article.stale_draft_deleted")
+            )
+            == 2
+        )
+        assert p.delete_stale_drafts(db, AT) == []

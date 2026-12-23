@@ -6,19 +6,32 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
-from sqlalchemy import select, func
+from sqlalchemy import delete, func, select, update
 
 from .auth import require_admin
 from .content import audit, check_revision, latest_version, publication_checks, publish_version
 from .db import get_db
 from .generation import is_morning_fallback
-from .models import Article, Member, PublicationPolicy, PublicationReview, now
+from .models import (
+    Article,
+    ArticleVersion,
+    EditorialReviewTask,
+    GenerationTask,
+    Member,
+    PublicationPolicy,
+    PublicationReview,
+    ReaderArticleState,
+    RevisionCandidate,
+    now,
+)
 from .schemas import StrictModel
 from .workdays import is_workday
 from .worker import celery, SessionLocal
 
 TZ = ZoneInfo("Asia/Shanghai")
 PUBLISH_END = time(20)
+# 草稿最后一次修改后，未发布时保留的时间。
+DRAFT_RETENTION = timedelta(days=7)
 router = APIRouter(prefix="/api/admin/publication")
 
 
@@ -276,6 +289,69 @@ def run(member=Depends(require_admin), db=Depends(get_db)):
     audit(db, member, "publication.run", member.id, result)
     db.commit()
     return result
+
+
+def stale_drafts(at):
+    """查询满 7 天没有修改、从未发布，且没有审核或修订任务在执行的草稿。"""
+    active = ("queued", "processing")
+    reviewing = select(EditorialReviewTask.article_id).where(
+        EditorialReviewTask.article_id.is_not(None), EditorialReviewTask.status.in_(active)
+    )
+    revising = (
+        select(RevisionCandidate.article_id)
+        .join(GenerationTask, GenerationTask.id == RevisionCandidate.task_id)
+        .where(GenerationTask.status.in_(active))
+    )
+    return (
+        select(Article)
+        .where(
+            Article.status == "draft",
+            Article.published_version.is_(None),
+            Article.first_published_at.is_(None),
+            Article.updated_at < at - DRAFT_RETENTION,
+            Article.id.not_in(reviewing),
+            Article.id.not_in(revising),
+        )
+        .order_by(Article.id)
+    )
+
+
+def delete_stale_drafts(db, at):
+    """删除过期草稿的正文和审核记录。保留事件和写稿记录，避免同一原文再次写稿。"""
+    policy(db, lock=True)
+    deleted = []
+    for article in db.scalars(stale_drafts(at).with_for_update()).all():
+        version = latest_version(db, article)
+        audit(
+            db,
+            db.get(Member, version.author_id),
+            "article.stale_draft_deleted",
+            article.id,
+            {"title": article.title, "event_id": article.event_id, "updated_at": article.updated_at.isoformat()},
+        )
+        db.execute(
+            update(GenerationTask).where(GenerationTask.article_id == article.id).values(article_id=None)
+        )
+        for model in (
+            RevisionCandidate,
+            EditorialReviewTask,
+            PublicationReview,
+            ReaderArticleState,
+            ArticleVersion,
+        ):
+            db.execute(delete(model).where(model.article_id == article.id))
+        deleted.append(article.id)
+        db.delete(article)
+    db.flush()
+    return deleted
+
+
+@celery.task(name="industrial_intel.draft_cleanup_tick")
+def draft_cleanup_tick():
+    with SessionLocal() as db:
+        deleted = delete_stale_drafts(db, now())
+        db.commit()
+        return {"deleted": len(deleted)}
 
 
 @celery.task(name="industrial_intel.publication_tick")
