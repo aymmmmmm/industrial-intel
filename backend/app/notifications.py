@@ -8,12 +8,13 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 import httpx
 from httpx import HTTPStatusError
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from .auth import require_admin, require_member
+from . import login_throttle
+from .auth import check_origin, require_admin, require_member, start_session
 from .config import settings
 from .content import audit
 from .db import get_db, SessionLocal
@@ -272,17 +273,14 @@ class Bind(StrictModel):
     code: str = Field(min_length=1, max_length=256)
 
 
-@router.post("/api/reader/notifications/bind")
-def bind(data: Bind, member: Member = Depends(require_member), db: Session = Depends(get_db)):
-    if not configured():
-        raise HTTPException(503, "微信通知尚未配置")
+def wechat_openid(code):
     try:
         result = wx_call(
             "/sns/jscode2session",
             params={
                 "appid": settings.wechat_appid,
                 "secret": secret(),
-                "js_code": data.code,
+                "js_code": code,
                 "grant_type": "authorization_code",
             },
         )
@@ -291,6 +289,36 @@ def bind(data: Bind, member: Member = Depends(require_member), db: Session = Dep
     openid = result.get("openid")
     if not isinstance(openid, str) or not openid or len(openid) > 128:
         raise HTTPException(422, "微信登录凭据无效，请重试")
+    return openid
+
+
+@router.post("/api/reader/wechat/login")
+def wechat_login(data: Bind, request: Request, response: Response, db: Session = Depends(get_db)):
+    """已绑定阅读账号的微信可直接登录；未绑定时返回 404，由小程序转到账号密码登录。"""
+    check_origin(request)
+    client = request.client.host if request.client else ""
+    key = "wechat:" + client
+    if login_throttle.blocked(key, client):
+        raise HTTPException(429, "尝试次数过多，请稍后再试")
+    try:
+        openid = wechat_openid(data.code)
+    except HTTPException as exc:
+        if exc.status_code == 422:
+            login_throttle.record_failure(key, client)
+        raise
+    member = db.scalar(select(Member).join(WechatBinding).where(WechatBinding.openid == openid))
+    if not member:
+        raise HTTPException(404, "这个微信还没有绑定阅读账号")
+    if not member.active:
+        raise HTTPException(403, "成员账号已停用")
+    return start_session(member, response, db)
+
+
+@router.post("/api/reader/notifications/bind")
+def bind(data: Bind, member: Member = Depends(require_member), db: Session = Depends(get_db)):
+    if not configured():
+        raise HTTPException(503, "微信通知尚未配置")
+    openid = wechat_openid(data.code)
     old = db.get(WechatBinding, member.id)
     other = db.scalar(select(WechatBinding).where(WechatBinding.openid == openid))
     if (other and other.member_id != member.id) or (old and old.openid != openid):

@@ -144,9 +144,19 @@ def public_result(snap, target):
         return ORIGIN
     if path == "/api/reader/overview" and not query:
         return 200, snap["overview"]
-    if path == "/api/reader/articles" and query.keys() <= {"category", "topic_id", "limit", "offset", "q"}:
+    if path == "/api/reader/articles" and query.keys() <= {
+        "category",
+        "direction",
+        "topic_id",
+        "limit",
+        "offset",
+        "q",
+    }:
         term = query.get("q", "").strip().casefold()
         if term and snap["archive_search"]:
+            return ORIGIN
+        direction = query.get("direction")
+        if direction and direction not in search.DIRECTIONS:
             return ORIGIN
         rows = []
         aliases = search.alias_topic_ids(term, snap["aliases"])
@@ -155,6 +165,8 @@ def public_result(snap, target):
             topics = row["topics"]
             ids = {t["id"] for t in topics}
             if query.get("category") and query["category"] != card["content"]["category"]:
+                continue
+            if direction and card["content"]["category"] not in search.DIRECTIONS[direction]:
                 continue
             if query.get("topic_id") and query["topic_id"] not in ids:
                 continue

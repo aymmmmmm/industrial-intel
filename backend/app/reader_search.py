@@ -1,6 +1,15 @@
 """Search published reader text on the main service and the public replica."""
 
 
+# 小程序按四个阅读方向浏览，每个方向包含一个或多个文章类别。
+DIRECTIONS = {
+    "agent": ("agent",),
+    "software": ("analytics", "platform"),
+    "timeseries": ("timeseries", "phm"),
+    "cases": ("application",),
+}
+
+
 def alias_topic_ids(term, rules):
     if not term:
         return set()

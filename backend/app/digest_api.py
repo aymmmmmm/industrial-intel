@@ -409,6 +409,8 @@ def member_list(
                     },
                     "title": item["content"]["title"],
                     "lead": item["content"]["lead"],
+                    "first_published_at": item["first_published_at"],
+                    "first_theme": next((t["title"] for t in item["content"]["themes"]), None),
                     "theme_count": len(item["content"]["themes"]),
                     "article_count": len({a for t in item["content"]["themes"] for a in t["article_ids"]}),
                 }

@@ -9,14 +9,24 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import digests
 from .article_images import cached_image_path
 from .reader_figures import document_ids_by_article, reader_figures, source_qr
 from .auth import optional_member, require_member
 from .config import PROJECT_ROOT
 from .content import article_data
 from .db import get_db
-from .models import Article, ArticleVersion, Member, ReaderArticleState, ReaderPreferences, TopicFollow, now
-from .reader_search import alias_topic_ids, article_matches
+from .models import (
+    Article,
+    ArticleVersion,
+    DigestSchedule,
+    Member,
+    ReaderArticleState,
+    ReaderPreferences,
+    TopicFollow,
+    now,
+)
+from .reader_search import DIRECTIONS, alias_topic_ids, article_matches
 from .schemas import StrictModel
 
 router = APIRouter(prefix="/api/reader")
@@ -149,6 +159,7 @@ def card(article, version, state=None):
 def articles(
     q: str = Query("", max_length=200),
     category: str | None = None,
+    direction: Literal["agent", "software", "timeseries", "cases"] | None = None,
     topic_id: str | None = None,
     collection: Literal["favorites", "history"] | None = None,
     limit: int = Query(20, ge=1, le=100),
@@ -165,6 +176,8 @@ def articles(
     for article, version in records(db):
         c, state = version.content, member_states.get(article.id)
         if category and c["category"] != category:
+            continue
+        if direction and c["category"] not in DIRECTIONS[direction]:
             continue
         topics = topics_for(c)
         if topic_id and topic_id not in {t["id"] for t in topics}:
@@ -192,6 +205,15 @@ def articles(
     return {"items": items, "total": len(rows)}
 
 
+def next_daily(db):
+    """下一期日报的时间，供小程序的订阅入口显示；日程停用时为空。"""
+    schedule = db.get(DigestSchedule, "team")
+    if not schedule or not schedule.enabled:
+        return None
+    config = digests.ScheduleConfig.model_validate(schedule.config)
+    return digests.next_cutoff(now(), "daily", config)
+
+
 @router.get("/overview")
 def overview(member: Member | None = Depends(optional_member), db: Session = Depends(get_db)):
     rows, member_states = records(db), states(db, member)
@@ -210,6 +232,7 @@ def overview(member: Member | None = Depends(optional_member), db: Session = Dep
         "favorites": favorites,
         "history": history,
         "follows": sum(t["followed"] for t in catalog(db, member, rows)),
+        "next_daily_at": next_daily(db),
         "article_states": {a.id: state_data(member_states.get(a.id)) for a, _ in rows},
     }
 

@@ -89,6 +89,14 @@ def test_article_search_matches_visible_text_on_origin_and_format_one_replica(pa
             assert status == 200
             assert response.json() == result
             assert result["total"] == total, term
+        for direction, total in {"timeseries": 1, "software": 0, "agent": 0, "cases": 0}.items():
+            path = "/api/reader/articles?direction=" + direction
+            status, result = replica.public_result(snapshot, path)
+            assert (status, result) == (200, client.get(path).json())
+            assert result["total"] == total
+    # 副本不认识的方向交给源站处理，源站拒绝。
+    assert replica.public_result(snapshot, "/api/reader/articles?direction=other")[0] == 418
+    assert client.get("/api/reader/articles?direction=other").status_code == 422
 
 
 def test_public_export_contains_only_visible_versions_and_removes_withdrawn_sources(published, monkeypatch):  # noqa: F811

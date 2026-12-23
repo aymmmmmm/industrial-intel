@@ -23,7 +23,16 @@ from .collection_api import router as collection_router
 from .digest_api import router as digest_router
 from .reader import router as reader_router
 from .reader_snapshot import router as reader_snapshot_router
-from .auth import check_origin, hash_password, require_admin, require_member, token_hash, utc, verify_password
+from .auth import (
+    check_origin,
+    hash_password,
+    member_data,
+    require_admin,
+    require_member,
+    start_session,
+    utc,
+    verify_password,
+)
 from .config import settings
 from .content import article_data, audit, check_revision, evidence_data, latest_version, publication_checks
 from .db import get_db
@@ -88,17 +97,6 @@ def import_error(_request, exc):
     return JSONResponse(status_code=422, content={"detail": str(exc)})
 
 
-def member_data(member):
-    return {
-        "id": member.id,
-        "username": member.username,
-        "display_name": member.display_name,
-        "role": member.role,
-        "active": member.active,
-        "must_change_password": member.must_change_password,
-    }
-
-
 @app.get("/api/health")
 def health(db: Session = Depends(get_db)):
     db.execute(select(1))
@@ -115,27 +113,9 @@ def login(data: LoginInput, request: Request, response: Response, db: Session = 
     valid = verify_password(data.password, member.password_hash if member else DUMMY_PASSWORD)
     if not member or not valid or not member.active:
         login_throttle.record_failure(data.username, client)
-        raise HTTPException(401, "账号、密码或成员状态无效")
+        raise HTTPException(401, "账号或密码不正确")
     login_throttle.clear(data.username, client)
-    token = secrets.token_urlsafe(32)
-    record = LoginSession(
-        member_id=member.id,
-        token_hash=token_hash(token),
-        csrf_token=secrets.token_urlsafe(32),
-        expires_at=now() + timedelta(hours=settings.session_hours),
-    )
-    db.add(record)
-    db.commit()
-    response.set_cookie(
-        "intel_session",
-        token,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="strict",
-        max_age=settings.session_hours * 3600,
-        path="/api",
-    )
-    return {"member": member_data(member), "csrf_token": record.csrf_token}
+    return start_session(member, response, db)
 
 
 @app.get("/api/auth/session")

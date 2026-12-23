@@ -1,9 +1,11 @@
 from copy import deepcopy
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy import select
 
-from app.models import Member, ReaderArticleState
+from app import digests, reader
+from app.models import DigestSchedule, Member, ReaderArticleState
 from conftest import full_content, sign_in
 
 
@@ -165,3 +167,25 @@ def test_guest_reads_published_content_without_private_state_or_writes(article):
     assert client.get(route).status_code == 200
     assert client.get("/api/reader/overview").json()["favorites"] == 0
     assert client.get("/api/auth/session").status_code == 401
+
+
+def test_overview_gives_next_workday_digest_only_when_schedule_is_enabled(article, monkeypatch):
+    client, sessions, ids, _ = article
+    # 2026 年 12 月 25 日是周五，日报已在 08:30 出刊，下一期在周一。
+    at = datetime(2026, 12, 25, 1, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(reader, "now", lambda: at)
+    with sessions() as db:
+        schedule = DigestSchedule(
+            id="team",
+            enabled=False,
+            config=digests.ScheduleConfig().model_dump(),
+            requested_by=ids["admin"],
+            next_daily=at,
+            next_weekly=at,
+        )
+        db.add(schedule)
+        db.commit()
+        assert reader.overview(None, db)["next_daily_at"] is None
+        schedule.enabled = True
+        db.commit()
+        assert reader.overview(None, db)["next_daily_at"] == datetime(2026, 12, 28, 0, 30, tzinfo=timezone.utc)

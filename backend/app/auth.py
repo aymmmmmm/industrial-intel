@@ -1,7 +1,7 @@
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import LoginSession, Member
+from .models import LoginSession, Member, now
 
 
 def hash_password(password: str) -> str:
@@ -30,6 +30,44 @@ def token_hash(token: str) -> str:
 
 def utc(value: datetime):
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def member_data(member):
+    return {
+        "id": member.id,
+        "username": member.username,
+        "display_name": member.display_name,
+        "role": member.role,
+        "active": member.active,
+        "must_change_password": member.must_change_password,
+    }
+
+
+def start_session(member, response, db):
+    """登录验证通过后创建会话，账号密码登录和微信登录共用。"""
+    token = secrets.token_urlsafe(32)
+    record = LoginSession(
+        member_id=member.id,
+        token_hash=token_hash(token),
+        csrf_token=secrets.token_urlsafe(32),
+        expires_at=now() + timedelta(hours=settings.session_hours),
+    )
+    db.add(record)
+    db.commit()
+    response.set_cookie(
+        "intel_session",
+        token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        max_age=settings.session_hours * 3600,
+        path="/api",
+    )
+    return {
+        "member": member_data(member),
+        "csrf_token": record.csrf_token,
+        "expires_at": utc(record.expires_at),
+    }
 
 
 def require_member(request: Request, db: Session = Depends(get_db)) -> Member:
