@@ -14,6 +14,19 @@
 | [Litmus 更新栏目](https://litmus.io/updates) | 公开列表，工业数据平台、边缘分析及相关产品文章 | 已启用 |
 | [Seeq 博客](https://www.seeq.com/resources/blog/) | 公开列表，工业分析、流程优化及工业 AI | 已启用 |
 | [Siemens 新闻列表](https://press.siemens.com/global/en/press-search) | 公开列表，筛选工业 AI、自主工厂、数字孪生和智能体 | 已启用 |
+| [HiveMQ 博客](https://www.hivemq.com/feed.xml) | 订阅，筛选工业数据、OPC UA 和制造相关文章 | 待部署写入 |
+| [Inductive Automation 博客](https://inductiveautomation.com/blog/rss.xml) | 订阅，SCADA 与工业软件文章 | 待部署写入 |
+| [Emerson 新闻](https://www.emerson.com/en/corporate/news) | 公开列表，筛选工业 AI、智能体、排产优化和工程软件 | 待部署写入 |
+| [天谋科技博客](https://www.timecho.com/blog) | 公开列表，筛选智能体、大模型、集成与实践 | 待部署写入 |
+| [Tulip 博客](https://tulip.co/blog/) | 公开列表，制造现场软件与智能体应用 | 待部署写入 |
+| [TrendMiner 资料](https://www.trendminer.com/resources) | 公开列表，流程工业案例；发布日期取页面显示日期 | 待部署写入 |
+| [卡奥斯新闻](https://www.cosmoplat.com/news) | 公开列表，筛选工厂、产线、基地和调度项目 | 待部署写入 |
+| [UptimeAI 案例](https://www.uptimeai.com/resources/type/case-studies/) | 公开列表，设备故障诊断与工艺优化案例；厂商自述，客户多为匿名 | 待部署写入 |
+| [朗坤智慧动态](https://www.luculent.net/pc/dynamic) | 公开列表，筛选智能体、现场应用、案例和钢铁、监盘相关文章 | 待部署写入 |
+| [和利时新闻](https://www.hollysys.com/about-us/news) | 公开列表，筛选投产、并网、试运行和改造项目 | 待部署写入 |
+| [International Mining 自动化栏目](https://im-mining.com/category/automation/feed/) | 订阅，筛选人工智能、无人化和首次应用 | 待部署写入 |
+| [Control Global 行业新闻](https://www.controlglobal.com/industry-news) | 公开列表，筛选数字化、可靠性和优化项目 | 待部署写入 |
+| arXiv 工业智能体、制造智能体检索 | 标题检索，排除短剧制作和软件开发类论文 | 待部署写入 |
 | [PHM Society 期刊订阅](https://papers.phmsociety.org/index.php/ijphm/gateway/plugin/WebFeedGatewayPlugin/atom) | Atom，振动、轴承、故障和寿命预测；导入论文摘要页 | 已启用；按“仅摘要”生成，不补写全文实验 |
 | [arXiv 官方标题检索](https://arxiv.org/search/?query=%22time+series%22&searchtype=title&abstracts=show&order=-announced_date_first&size=50) | 纯时序论文标题与摘要，最新 10 个候选 | 已启用；发现链接后自动获取 HTML／PDF 全文 |
 | [arXiv 机器学习订阅](https://rss.arxiv.org/rss/cs.LG) | 官方 RSS，按时序关键词筛选，最多 100 个候选 | 已启用；摘要页只用于元数据，生成依据为 HTML／PDF 全文，公告日期不充当首发日期 |
@@ -76,10 +89,9 @@ INTEL_DEEPSEEK_REASONING_EFFORT=low
 # 配置所有来源；默认暂停，--enable 只启用配置文件中已验证的来源
 .venv/bin/python -m app.cli seed-collection --owner <管理员账号> --enable
 
-# 在项目根目录管理全部开发进程
-python3 scripts/dev-services.py start
-python3 scripts/dev-services.py status
-python3 scripts/dev-services.py stop
+# 在项目根目录启动定时调度和采集进程
+make scheduler
+make worker
 ```
 
 初始化命令不会覆盖已有配置。新增来源通过管理员 API 创建；URL、方式、类别、机构、证据性质、关键词、间隔和近期窗口都属于配置。候选冻结发现时的配置，后续修改文件不会改变已排队任务。

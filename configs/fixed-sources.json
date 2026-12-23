@@ -9,7 +9,8 @@
       "allowed_path": "/zh/blog/",
       "keywords": [
         "Device Agent",
-        "工业 AI"
+        "工业 AI",
+        "多 Agent"
       ],
       "category": "agent",
       "publisher": "EMQ",
@@ -114,7 +115,10 @@
         "industrial AI",
         "autonomous factories",
         "digital twin",
-        "agent"
+        "agent",
+        "autonomous production",
+        "Software-Defined Automation",
+        "with Siemens technology"
       ],
       "category": "agent",
       "publisher": "Siemens",
@@ -205,7 +209,8 @@
         "连接",
         "时序",
         "智能体",
-        "分析"
+        "分析",
+        "PI System"
       ],
       "category": "platform",
       "publisher": "涛思数据",
@@ -237,6 +242,335 @@
       "interval_minutes": 720,
       "lookback_days": 30,
       "max_imports": 2,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "arXiv 工业智能体研究",
+    "enabled": true,
+    "config": {
+      "url": "https://arxiv.org/search/?query=industrial+agents&searchtype=title&abstracts=show&order=-announced_date_first&size=50",
+      "adapter": "html",
+      "link_selector": "li.arxiv-result:not(:has(p.title:-soup-contains(\"Drama\",\"Code\",\"Coding\",\"Software\",\"Integration Pipeline\"))) p.list-title a[href*=\"/abs/\"]",
+      "allowed_path": "/abs/",
+      "keywords": [
+        "industrial",
+        "manufactur",
+        "plant",
+        "maintenance",
+        "PLC",
+        "SCADA"
+      ],
+      "category": "agent",
+      "publisher": "arXiv",
+      "nature": "abstract",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "arXiv 制造智能体研究",
+    "enabled": true,
+    "config": {
+      "url": "https://arxiv.org/search/?query=manufacturing+agents&searchtype=title&abstracts=show&order=-announced_date_first&size=50",
+      "adapter": "html",
+      "link_selector": "li.arxiv-result:not(:has(p.title:-soup-contains(\"Drama\",\"Code\",\"Coding\",\"Software\",\"Integration Pipeline\"))) p.list-title a[href*=\"/abs/\"]",
+      "allowed_path": "/abs/",
+      "keywords": [
+        "industrial",
+        "manufactur",
+        "plant",
+        "maintenance",
+        "PLC",
+        "SCADA"
+      ],
+      "category": "agent",
+      "publisher": "arXiv",
+      "nature": "abstract",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Emerson 工业软件与 AI",
+    "enabled": true,
+    "config": {
+      "url": "https://www.emerson.com/en/corporate/news",
+      "adapter": "html",
+      "link_selector": "a[href*=\"/en/corporate/news/2026/\"], a[href*=\"/en/corporate/news/2027/\"]",
+      "allowed_path": "/en/corporate/news/",
+      "keywords": [
+        "industrial AI",
+        "agentic",
+        "software",
+        "scheduling",
+        "optimization",
+        "digital twin",
+        "AspenTech",
+        "DeltaV"
+      ],
+      "category": "platform",
+      "publisher": "Emerson",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "HiveMQ 工业数据",
+    "enabled": true,
+    "config": {
+      "url": "https://www.hivemq.com/feed.xml",
+      "adapter": "feed",
+      "link_selector": "",
+      "allowed_path": "/blog/",
+      "keywords": [
+        "industrial",
+        "OPC UA",
+        "machine",
+        "manufactur",
+        "data model"
+      ],
+      "category": "platform",
+      "publisher": "HiveMQ",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Inductive Automation 工业软件",
+    "enabled": true,
+    "config": {
+      "url": "https://inductiveautomation.com/blog/rss.xml",
+      "adapter": "feed",
+      "link_selector": "",
+      "allowed_path": "/blog/",
+      "keywords": [],
+      "category": "platform",
+      "publisher": "Inductive Automation",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "天谋科技时序数据平台",
+    "enabled": true,
+    "config": {
+      "url": "https://www.timecho.com/blog",
+      "adapter": "html",
+      "link_selector": "a[href^=\"/blog/\"]",
+      "allowed_path": "/blog/",
+      "keywords": [
+        "智能体",
+        "ThingsBoard",
+        "大模型",
+        "实践"
+      ],
+      "category": "platform",
+      "publisher": "天谋科技",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "TrendMiner 流程工业案例",
+    "enabled": true,
+    "config": {
+      "url": "https://www.trendminer.com/resources",
+      "adapter": "html",
+      "link_selector": ".resource-item a:has(h1,h2,h3,h4,[class*=title]), .resource-item a.w-inline-block:not(.resource-image-link)",
+      "allowed_path": "/resources/",
+      "keywords": [],
+      "category": "application",
+      "publisher": "TrendMiner",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Tulip 制造现场软件",
+    "enabled": true,
+    "config": {
+      "url": "https://tulip.co/blog/",
+      "adapter": "html",
+      "link_selector": "a[href^=\"/blog/\"]:not([href*=\"?\"]):not([href=\"/blog/\"])",
+      "allowed_path": "/blog/",
+      "keywords": [],
+      "category": "platform",
+      "publisher": "Tulip",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "卡奥斯工厂案例",
+    "enabled": true,
+    "config": {
+      "url": "https://www.cosmoplat.com/news",
+      "adapter": "html",
+      "link_selector": "a[href*=\"/news-detail/\"]",
+      "allowed_path": "/news-detail/",
+      "keywords": [
+        "工厂",
+        "产线",
+        "智能体",
+        "基地",
+        "调度"
+      ],
+      "category": "application",
+      "publisher": "卡奥斯",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "UptimeAI 设备与工艺案例",
+    "enabled": true,
+    "config": {
+      "url": "https://www.uptimeai.com/resources/type/case-studies/",
+      "adapter": "html",
+      "link_selector": "[class*=resource-card] a:not([class])[href*=\"/resources/\"]",
+      "allowed_path": "/resources/",
+      "keywords": [
+        "Agent",
+        "Saves",
+        "Avoid",
+        "Improves",
+        "Reduces",
+        "Plant",
+        "Refinery"
+      ],
+      "category": "application",
+      "publisher": "UptimeAI",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "朗坤智慧现场应用",
+    "enabled": true,
+    "config": {
+      "url": "https://www.luculent.net/pc/dynamic",
+      "adapter": "html",
+      "link_selector": "a[href*=\"newsdetail\"]",
+      "allowed_path": "/pc/newsdetail",
+      "keywords": [
+        "智能体",
+        "上岗",
+        "现场",
+        "案例",
+        "监盘",
+        "钢铁",
+        "投运",
+        "上线"
+      ],
+      "category": "application",
+      "publisher": "朗坤智慧",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "和利时工程项目",
+    "enabled": true,
+    "config": {
+      "url": "https://www.hollysys.com/about-us/news",
+      "adapter": "html",
+      "link_selector": "a[href*=\"/about-us/news/\"]",
+      "allowed_path": "/about-us/news/",
+      "keywords": [
+        "Commission",
+        "Grid Connection",
+        "Trial",
+        "Production",
+        "Upgrade",
+        "Operation"
+      ],
+      "category": "application",
+      "publisher": "和利时",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "IM Mining 矿山智能化应用",
+    "enabled": true,
+    "config": {
+      "url": "https://im-mining.com/category/automation/feed/",
+      "adapter": "feed",
+      "link_selector": "",
+      "allowed_path": "/20",
+      "keywords": [
+        "artificial intelligence",
+        "AI-driven",
+        "machine learning",
+        "autonomous ecosystem",
+        "teleoperated",
+        "first overseas"
+      ],
+      "category": "application",
+      "publisher": "International Mining",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
+      "max_entries": 100
+    }
+  },
+  {
+    "name": "Control Global 流程工业项目",
+    "enabled": true,
+    "config": {
+      "url": "https://www.controlglobal.com/industry-news",
+      "adapter": "html",
+      "link_selector": "a.title-wrapper[href*=\"/industry-news/\"]",
+      "allowed_path": "/industry-news/",
+      "keywords": [
+        "digitaliz",
+        "reliability",
+        "efficiency",
+        "optimiz",
+        "upgrade"
+      ],
+      "category": "application",
+      "publisher": "Control Global",
+      "nature": "vendor",
+      "interval_minutes": 360,
+      "lookback_days": 30,
+      "max_imports": 3,
       "max_entries": 100
     }
   }

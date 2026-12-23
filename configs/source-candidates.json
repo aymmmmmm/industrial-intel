@@ -57,7 +57,8 @@
     "url": "https://www.cognite.com/en/resources/blog",
     "focus": "工业数据关联、工业 AI、分析与工作流",
     "status": "not_validated",
-    "enabled": false
+    "enabled": false,
+    "validation": "2026-12-22 实测：正文可读取，但页面没有可识别的发布日期，暂不启用"
   },
   {
     "name": "Palantir",
@@ -84,8 +85,10 @@
     "name": "Siemens",
     "url": "https://press.siemens.com/global/en",
     "focus": "工业软件、工业智能体、生产规划与数字孪生",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "新闻正文提取已修正并实测，固定采集沿用新闻列表"
   },
   {
     "name": "AVEVA",
@@ -105,8 +108,10 @@
     "name": "Emerson",
     "url": "https://www.emerson.com/en/corporate/news",
     "focus": "工业软件、设备监测、可靠性与生产应用",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
   },
   {
     "name": "C3 AI",
@@ -126,8 +131,10 @@
     "name": "arXiv",
     "url": "https://arxiv.org/",
     "focus": "时序分析、智能体、工作流、工业研究预印本",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "时序、工业智能体和制造智能体检索已实测"
   },
   {
     "name": "OpenReview",
@@ -196,8 +203,10 @@
     "name": "Apache IoTDB",
     "url": "https://iotdb.apache.org/",
     "focus": "时序数据、工业数据处理及相关分析能力",
-    "status": "not_validated",
-    "enabled": false
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "通过天谋科技博客采集，栏目和日期已实测"
   },
   {
     "name": "LangGraph",
@@ -226,5 +235,95 @@
     "focus": "长任务执行、恢复与工作流运行",
     "status": "not_validated",
     "enabled": false
+  },
+  {
+    "name": "HiveMQ",
+    "url": "https://www.hivemq.com/",
+    "focus": "工业数据接入、统一命名空间",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "Inductive Automation",
+    "url": "https://inductiveautomation.com/",
+    "focus": "SCADA、工业软件",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "TrendMiner",
+    "url": "https://www.trendminer.com/",
+    "focus": "流程工业分析、应用案例",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "Tulip",
+    "url": "https://tulip.co/",
+    "focus": "制造现场软件、智能体应用",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "卡奥斯",
+    "url": "https://www.cosmoplat.com/",
+    "focus": "工厂项目与应用案例",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "UptimeAI",
+    "url": "https://www.uptimeai.com/",
+    "focus": "设备故障诊断与工艺优化案例",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "朗坤智慧",
+    "url": "https://www.luculent.net/",
+    "focus": "电力、钢铁、煤炭智能运维应用",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "和利时",
+    "url": "https://www.hollysys.com/",
+    "focus": "控制系统工程项目",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "International Mining",
+    "url": "https://im-mining.com/",
+    "focus": "矿山智能化应用",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
+  },
+  {
+    "name": "Control Global",
+    "url": "https://www.controlglobal.com/",
+    "focus": "流程工业自动化项目",
+    "status": "validated",
+    "enabled": true,
+    "validated_at": "2026-12-22",
+    "validation": "栏目链接、正文和发布日期已实测，已写入固定来源配置"
   }
 ]
