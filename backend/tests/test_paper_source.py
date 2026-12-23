@@ -246,3 +246,40 @@ def test_arxiv_pdf_uses_reading_order_and_keeps_old_fulltext_compatible():
     assert source_snapshot(version, data)["coverage"] == "fulltext"
     version.parser_version = PARSER_VERSION
     assert source_snapshot(version, data)["coverage"] == "fulltext"
+
+
+FORMULA_SOURCE = (
+    'The model is 2.3 \\times faster with x_{i}\\in\\mathbb{R}^{d} and "stable" output at 95 \\% load. '
+    "The error is -0.35 on set A and \\hat{y} is the estimate. Sizes n\\in\\{500,1000\\} ."
+)
+
+
+@pytest.mark.parametrize(
+    "quote, expected",
+    [
+        ("2.3× faster with x_i∈R^d", "2.3 \\times faster with x_{i}\\in\\mathbb{R}^{d}"),
+        ("“stable” output at 95% load", '"stable" output at 95 \\% load'),
+        ("Sizes n∈{500,1000}", "Sizes n\\in\\{500,1000\\}"),
+        ("Sizes n∈{500,100}", None),
+        ("The error is −0.35 on set A", "The error is -0.35 on set A"),
+        # 数字、正负号、文字、大小写和变量不同，或从数字中间截断，都不能对应。
+        ("2.4× faster with x_i∈R^d", None),
+        ("faster with x_j∈R^d", None),
+        ("“stable” output at 9% load", None),
+        ("“stable” output at 95% loads", None),
+        ("“Stable” output at 95% load", None),
+        ("The error is 0.35 on set “A”", None),
+        ("model is 2.3× slower", None),
+        ("5% load", None),
+        ("\u200b0.35 on set A", None),
+        ("set A and y is the estimate", None),
+    ],
+)
+def test_evidence_alignment_ignores_only_symbol_notation(quote, expected):
+    from app.generation import GeneratedEvidence, align_evidence
+
+    blocks = {"block-1": {"kind": "paragraph", "text": FORMULA_SOURCE}}
+    evidence = GeneratedEvidence(key="e1", block_id="block-1", quote=quote, claim="原文事实", conditions="")
+    align_evidence(evidence, blocks)
+    assert evidence.quote == (expected or quote)
+    assert (evidence.quote in FORMULA_SOURCE) is bool(expected) or quote in FORMULA_SOURCE

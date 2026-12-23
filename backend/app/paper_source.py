@@ -6,7 +6,7 @@ from datetime import date
 
 from bs4 import BeautifulSoup
 
-from .extraction import ImportFailure, parse_document
+from .extraction import ImportFailure, TransientImportFailure, parse_document
 
 ARXIV_ID = re.compile(
     r"^/(?:abs|html|pdf)/((?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?/\d{7})(?:v\d+)?)(?:\.pdf)?/?$"
@@ -115,7 +115,7 @@ def resolve_paper(url, initial, fetch):
             raise ImportFailure("论文元数据与全文不对应")
         metadata = parse_document(meta_raw, meta_media)
     candidates = ["https://arxiv.org/html/" + identity, "https://arxiv.org/pdf/" + identity]
-    failures = []
+    failures, transient = [], False
     for candidate in candidates:
         try:
             if candidate == final_url:
@@ -144,7 +144,9 @@ def resolve_paper(url, initial, fetch):
             return body, kind, resolved, parsed
         except (ImportFailure, OSError) as exc:
             failures.append(str(exc))
-    raise ImportFailure("论文全文获取失败，未降级为摘要生成：" + "；".join(failures))
+            transient = transient or isinstance(exc, TransientImportFailure)
+    failure = TransientImportFailure if transient else ImportFailure
+    raise failure("论文全文获取失败，未降级为摘要生成：" + "；".join(failures))
 
 
 def resolve_journal(url, initial, fetch):

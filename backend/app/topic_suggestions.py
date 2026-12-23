@@ -7,11 +7,11 @@ from urllib.parse import urlsplit
 from pydantic import Field, ValidationError, field_validator
 from sqlalchemy import select
 
-from .codex_provider import GenerationFailure, run_codex
+from .codex_provider import GenerationFailure
 from .collection import effective_category, parse_date
 from .collection_selection import release_key
 from .config import settings
-from .deepseek_provider import run_deepseek
+from .model_provider import run_model
 from .discovery_official import AGGREGATORS
 from .extraction import ImportFailure, canonical_url
 from .generation import serialize, strict_schema
@@ -24,7 +24,7 @@ ARXIV_LIMIT = 18
 SOURCE_ROW_LIMIT = 240
 EXCERPT_LIMIT = 1600
 MODEL_TIMEOUT = 85
-DEEPSEEK_OUTPUT_LIMIT = 8192
+OUTPUT_LIMIT = 8192
 
 TOPIC_PROMPT = """你负责发现值得持续跟踪的工业情报主题。只根据输入材料给出至多 5 条建议。
 每条建议说清楚一个具体工业问题、为什么值得继续看，以及一个适合新闻发现的精确搜索词。
@@ -295,24 +295,16 @@ def propose_topics(materials, known_topics, run_dir: Path) -> list[dict]:
     (run_dir / "source.json").write_text(serialize(source), encoding="utf-8")
     (run_dir / "schema.json").write_text(serialize(strict_schema(TopicOutput)), encoding="utf-8")
     (run_dir / "prompt.txt").write_text(TOPIC_PROMPT + "\n输入材料：\n" + serialize(source), encoding="utf-8")
-    if settings.generation_provider == "deepseek":
-        raw, _ = run_deepseek(
-            run_dir,
-            settings.generation_model,
-            settings.generation_effort,
-            min(MODEL_TIMEOUT, settings.deepseek_timeout_seconds),
-            settings.deepseek_api_key_file,
-            min(DEEPSEEK_OUTPUT_LIMIT, settings.deepseek_max_tokens),
-            full_read_budget=True,
-        )
-    else:
-        raw, _ = run_codex(
-            settings.codex_binary,
-            run_dir,
-            settings.generation_model,
-            settings.generation_effort,
-            min(MODEL_TIMEOUT, settings.codex_timeout_seconds),
-        )
+    provider = settings.generation_provider
+    raw, _ = run_model(
+        run_dir,
+        provider,
+        settings.generation_model,
+        settings.generation_effort,
+        timeout=min(MODEL_TIMEOUT, settings.provider_timeout(provider)),
+        max_tokens=min(OUTPUT_LIMIT, settings.deepseek_max_tokens),
+        full_read_budget=True,
+    )
     try:
         output = TopicOutput.model_validate(raw)
     except ValidationError as exc:

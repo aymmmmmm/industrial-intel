@@ -68,7 +68,7 @@ def test_generated_graph_maps_evidence_and_remains_private(parsed, monkeypatch):
     monkeypatch.setattr(worker, "dispatch_generation", lambda _: True)
     raw = output(document)
     raw["content"]["reading"]["diagram"] = graph()
-    monkeypatch.setattr(worker, "run_codex", lambda *args: (raw, {}))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: (raw, {}))
     task = client.post("/api/admin/generations", json=request(document)).json()
     worker.generate_article.run(task["id"])
     t = client.get("/api/admin/generations/" + task["id"]).json()

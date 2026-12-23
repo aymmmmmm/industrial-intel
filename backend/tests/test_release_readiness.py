@@ -53,36 +53,6 @@ def test_history_gaps_and_stale_monitor_cannot_pass_weekly_observation():
     ]
 
 
-def test_reader_delivery_observes_the_same_public_version_and_all_ten_weekdays(tmp_path):
-    import httpx
-    study = load("observe_reader_delivery")
-    days = study.study_days()
-    assert (len(days), str(days[0]), str(days[-1])) == (10, "2026-11-25", "2026-12-08")
-    assert all(day.weekday() < 5 for day in days)
-    issue = {"id": "morning", "version": 1, "result": "published"}
-    edition = {**issue, "edition": "scheduled", "window_end": "2026-11-25T00:30:00Z"}
-    def response(req):
-        if req.url.path == "/api/digests":
-            return httpx.Response(200, json={"items": [edition]})
-        return httpx.Response(200, json={**issue, "version": 2, "content": {"themes": [{}]}})
-    with httpx.Client(base_url=study.PUBLIC_ORIGIN, transport=httpx.MockTransport(response)) as client:
-        result = study.public_result(client, issue)
-        assert result["morning_is_latest"] and not result["morning_detail_readable"]
-    sample = tmp_path / "observation.json"
-    study.save_once(sample, result)
-    study.save_once(sample, {"later": True})
-    assert "later" not in sample.read_text()
-    study.save_once(tmp_path / "2026-11-25-morning.json", {
-        "checked_at": "2026-11-25T08:45:01+08:00", "on_time": True, "phase": "morning",
-        "morning": {"result": "published", "publication_mode": "automatic"},
-        "public_api": {"morning_is_latest": True, "morning_detail_readable": False},
-    })
-    summary = study.summarize(tmp_path, datetime(2026, 11, 26, 8, 46, tzinfo=study.TZ))
-    assert summary["scheduled_morning_samples"] == 1
-    assert summary["automatic_and_visible_at_morning_check"] == 0
-    assert summary["missing_samples"] == ["2026-11-25-evening.json", "2026-11-26-morning.json"]
-
-
 def test_release_manifest_rejects_missing_parent_or_split_heads(tmp_path):
     manifest = load("release_manifest")
     (tmp_path / "a.py").write_text('revision = "a"\ndown_revision = None\n')

@@ -25,12 +25,17 @@ class Settings(BaseSettings):
     editorial_review_enabled: bool = False
     editorial_review_start_at: datetime | None = None
     generation_enabled: bool = False
-    generation_provider: Literal["codex", "deepseek"] = "codex"
+    generation_provider: Literal["codex", "deepseek", "internal"] = "codex"
     deepseek_api_key_file: Path = PROJECT_ROOT / "data/credentials/deepseek-api.key"
     deepseek_model: str = "deepseek-flash"
     deepseek_reasoning_effort: Literal["low", "high", "max"] = "low"
     deepseek_timeout_seconds: int = Field(default=600, ge=30, le=1800)
     deepseek_max_tokens: int = Field(default=16384, ge=1024, le=65536)
+    # 内网部署的 OpenAI 兼容接口，例如 http://模型地址/v1/chat/completions。
+    internal_model_url: str = ""
+    internal_model: str = ""
+    internal_reasoning_effort: Literal["low", "high"] = "low"
+    internal_model_timeout_seconds: int = Field(default=900, ge=30, le=1800)
     codex_binary: str = "/home/ym/.npm-global/bin/codex"
     codex_model: str = "gpt-6.1-sol"
     codex_reasoning_effort: Literal["low", "medium"] = "medium"
@@ -55,15 +60,25 @@ class Settings(BaseSettings):
 
     @property
     def generation_model(self) -> str:
-        return self.deepseek_model if self.generation_provider == "deepseek" else self.codex_model
+        return {
+            "deepseek": self.deepseek_model,
+            "internal": self.internal_model,
+            "codex": self.codex_model,
+        }[self.generation_provider]
 
     @property
     def generation_effort(self) -> str:
-        return (
-            self.deepseek_reasoning_effort
-            if self.generation_provider == "deepseek"
-            else self.codex_reasoning_effort
-        )
+        return {
+            "deepseek": self.deepseek_reasoning_effort,
+            "internal": self.internal_reasoning_effort,
+            "codex": self.codex_reasoning_effort,
+        }[self.generation_provider]
+
+    def provider_timeout(self, provider) -> int:
+        return {
+            "deepseek": self.deepseek_timeout_seconds,
+            "internal": self.internal_model_timeout_seconds,
+        }.get(provider, self.codex_timeout_seconds)
 
 
 settings = Settings()

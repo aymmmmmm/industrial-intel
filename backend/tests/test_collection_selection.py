@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -328,3 +329,12 @@ def test_opaque_search_result_matches_unique_full_headline_only():
     assert discovery_official.original_for_hit(hit, source, {url: title}) == url
     assert discovery_official.original_for_hit(hit, source, {url: title, url + "2": title}) is None
     assert discovery_official.original_for_hit(hit, source, {url: "Example launches a model"}) is None
+
+
+def test_configured_cases_compete_equally_and_morning_fallback_stays_last():
+    paper = example("paper", title="Industrial time series forecasting")
+    case = example("case", "application", "UptimeAI", "Kiln optimization case")
+    fallback = replace(case, id="fallback", url=case.url + "-2", morning_fallback=True)
+    assert case.relevance == "direct" and fallback.relevance == "adjacent"
+    picks = selection.ranked_candidates([fallback, paper, case], now(), selection.History())
+    assert [pick.id for pick in picks][-1] == "fallback"

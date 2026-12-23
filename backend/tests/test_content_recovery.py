@@ -1,12 +1,17 @@
 from copy import deepcopy
 from datetime import timedelta
-import json
 
 import pytest
 from sqlalchemy import select
-from app import content, content_recovery as recovery, digest_worker, digests, generation, automatic_publication as auto
+from app import (
+    automatic_publication as auto,
+    content,
+    content_recovery as recovery,
+    digest_worker,
+    digests,
+    publication,
+)
 from app.codex_provider import GenerationFailure
-from app.config import settings
 from app.models import (
     Article,
     ArticleVersion,
@@ -22,7 +27,6 @@ from app.models import (
     now,
 )
 from test_automatic_publication import published, pass_article, enable  # noqa: F401
-from test_generation import output, request
 from test_publication import setup, create, AT
 
 
@@ -36,35 +40,6 @@ def repair_issue(check, explanation):
         "suggested_change": explanation,
         "evidence": [{key: evidence[key] for key in ("document_version_id", "block_id", "quote")}],
     }
-
-
-def test_saved_article_replay_checks_frozen_request_and_is_idempotent(parsed, monkeypatch):
-    client, sessions, _, document, _ = parsed
-    monkeypatch.setattr(settings, "generation_enabled", True)
-    monkeypatch.setattr("app.worker.dispatch_generation", lambda _: True)
-    task_id = client.post("/api/admin/generations", json=request(document)).json()["id"]
-    with sessions() as db:
-        task = db.get(GenerationTask, task_id)
-        task.attempts, task.status, task.error_code = 1, "failed", "invalid_reference"
-        directory = generation.prepare_run(task)
-        raw = output(document)
-        raw["evidence"].append({**raw["evidence"][0], "key": "extra"})
-        (directory / "response.json").write_text(json.dumps(raw))
-        request_file = directory / "request.json"
-        saved_request = request_file.read_text()
-        request_file.write_text("{}")
-        db.commit()
-        with pytest.raises(GenerationFailure, match="冻结信息"):
-            recovery.replay_saved_article(db, task_id)
-        assert not task.article_id
-        request_file.write_text(saved_request)
-        article = recovery.replay_saved_article(db, task_id)
-        db.commit()
-        assert article.status == "draft" and article.published_version is None
-        assert task.attempts == 1 and task.status == "succeeded"
-        assert task.validation["local_recovery"] == {"omitted_evidence_keys": ["extra"]}
-        assert recovery.replay_saved_article(db, task_id).id == article.id
-        assert len(list(db.scalars(select(AuditEntry).where(AuditEntry.action == "generation.saved_output_replayed")))) == 1
 
 
 def test_repair_is_bounded_preserves_version_and_requires_fresh_review(parsed, monkeypatch):
@@ -189,9 +164,9 @@ def test_late_articles_create_one_automatic_interim(published, monkeypatch):  # 
         assert task.automatic and len(task.source_snapshot["articles"]) == 1
 
 
-def test_daily_repair_budget_is_three_and_repeated_tick_is_idempotent(parsed, monkeypatch):
+def test_daily_repair_budget_matches_drafts_and_repeated_tick_is_idempotent(parsed, monkeypatch):
     client, sessions, evidence = setup(parsed)
-    articles = [create(client, evidence, f"budget-{i}", approve=False) for i in range(4)]
+    articles = [create(client, evidence, f"budget-{i}", approve=False) for i in range(7)]
     monkeypatch.setattr(recovery, "now", lambda: AT.replace(hour=12))
     with sessions() as db:
         enable(db, AT - timedelta(days=1))
@@ -204,8 +179,8 @@ def test_daily_repair_budget_is_three_and_repeated_tick_is_idempotent(parsed, mo
         recovery.recover_articles(db)
         db.commit()
         tasks = list(db.scalars(select(GenerationTask)))
-        assert len(tasks) == 3
-        assert len(db.info["repair_dispatch"]) == 3
+        assert len(tasks) == 6
+        assert len(db.info["repair_dispatch"]) == 6
 
 
 @pytest.mark.parametrize("two_new_drafts", [False, True])
@@ -214,6 +189,7 @@ def test_morning_repair_slots_wait_for_new_drafts_then_release(parsed, monkeypat
     midnight = AT.replace(hour=0)
     clock = midnight
     monkeypatch.setattr(recovery, "now", lambda: clock)
+    monkeypatch.setattr(recovery, "DAILY_REPAIRS", 3)
     with sessions() as db:
         enable(db, midnight - timedelta(days=2))
 
@@ -309,3 +285,75 @@ def test_repair_requires_a_meaningful_target_change_and_valid_excerpts(parsed):
         duplicate.quote = "无法在原文中找到的句子"
         with pytest.raises(GenerationFailure, match="连续摘录"):
             recovery.repaired_body(db, original, proposal, source, targets)
+
+
+@pytest.mark.parametrize(
+    "case,released",
+    [
+        ("new_warning", True),
+        ("blocking", False),
+        ("fact", False),
+        ("unclassified", False),
+        ("repeated", False),
+        ("rewritten", False),
+        ("mixed", False),
+        ("manual_edit", False),
+    ],
+)
+def test_only_new_warnings_on_unchanged_text_are_released_after_repair(parsed, monkeypatch, case, released):
+    client, sessions, evidence = setup(parsed)
+    article = create(client, evidence, "released-" + case, approve=False)
+    clock = AT.replace(hour=12)
+    monkeypatch.setattr(recovery, "now", lambda: clock)
+    with sessions() as db:
+        enable(db, AT - timedelta(days=1))
+        first = pass_article(db, article["id"])
+        first.result = dict(first.result, issues=[repair_issue(first, "限定工况")])
+        db.commit()
+        recovery.recover_articles(db)
+        task = db.scalar(select(GenerationTask))
+        changed = deepcopy(first.source_snapshot["article"])
+        changed["reading"]["lead"] = "转速匹配时识别了部分缺陷，但仍有漏检。"
+        db.get(RevisionCandidate, task.id).content = changed
+        task.status = "succeeded"
+        db.commit()
+        recovery.recover_articles(db)
+        obj = db.get(Article, article["id"])
+        if case == "manual_edit":
+            for entry in db.scalars(select(AuditEntry).where(AuditEntry.action == "article.candidate_applied")):
+                entry.details = {"version": 2}
+        db.commit()
+
+        check = pass_article(db, article["id"])
+        body = check.source_snapshot["article"]
+        unchanged = dict(repair_issue(check, "补充样本范围"), claim=body["reading"]["blocks"][0]["text"], kind="wording")
+        rewritten = repair_issue(check, "漏检比例不明确")
+        issues = {
+            "blocking": [dict(unchanged, severity="blocking")],
+            "fact": [dict(unchanged, kind="fact")],
+            "unclassified": [{k: v for k, v in unchanged.items() if k != "kind"}],
+            "repeated": [unchanged],
+            "rewritten": [rewritten],
+            "mixed": [unchanged, rewritten],
+        }.get(case, [unchanged])
+        if case == "repeated":
+            earlier = dict(repair_issue(first, "样本范围"), claim=unchanged["claim"][:8])
+            first.result = dict(first.result, issues=[*first.result["issues"], earlier])
+        check.result = dict(check.result, issues=issues)
+        for entry in db.scalars(select(AuditEntry).where(AuditEntry.action == "article.repair_requested")):
+            entry.created_at = clock - timedelta(days=1)
+        db.commit()
+
+        version = content.latest_version(db, obj)
+        review = auto.article_review(db, obj, version, None)
+        assert (review.decision == "automatic") is released
+        recovery.recover_articles(db)
+        # 可以发布的稿件不再请求修订；仍被拦截的自动修订稿可以继续修订。
+        if case != "manual_edit":
+            assert len(list(db.scalars(select(GenerationTask)))) == (1 if released else 2)
+        published_ids = publication.execute(db, AT)["published"]
+        assert (article["id"] in published_ids) is released
+        if released:
+            assert "补充样本范围" in review.note
+            entry = db.scalar(select(AuditEntry).where(AuditEntry.action == "article.scheduled_publish"))
+            assert entry.details["accepted_warnings"] == 1

@@ -213,7 +213,7 @@ def send_message(binding, grant, item):
     if item.kind == "daily" and item.started_at.astimezone(BEIJING).date() != at.date():
         raise DailyDeliveryExpired()
     values = {
-        "title": item.title[:20],
+        "title": item.title if len(item.title) <= 20 else item.title[:19] + "…",
         "time": at.strftime("%Y-%m-%d %H:%M"),
         "kind": {"daily": "每日摘要", "weekly": "每周情报", "major": "重要文章"}[item.kind],
     }
@@ -456,6 +456,22 @@ def daily_rejection(db, issue, version, at):
     return None
 
 
+def digest_message_title(issue):
+    """生成不超过 20 个字的期次标题；微信模板的标题字段最多 20 个字。"""
+    start, end = (at.astimezone(BEIJING) for at in (issue.window_start, issue.window_end))
+    label = "工业情报阶段摘要" if issue.edition == "interim" else "工业情报日报"
+    if issue.kind == "weekly":
+        return f"{start.month}月{start.day}日—{end.month}月{end.day}日工业情报周报"
+    return f"{end.month}月{end.day}日{label}"
+
+
+def expired(item, target, at):
+    if item.kind == "weekly":
+        # 周报按期次判断。补建的旧期次即使刚创建通知，也不再发送。
+        return at - target.window_end > timedelta(days=7)
+    return at - item.created_at > timedelta(days=2)
+
+
 def target(db, kind, target_id, *, lock=False):
     model = Article if kind == "major" else DigestIssue
     obj = db.get(model, target_id, with_for_update=True if lock else None, populate_existing=lock)
@@ -494,7 +510,7 @@ def target(db, kind, target_id, *, lock=False):
         if kind == "daily" and (rejection := daily_rejection(db, obj, version, now())):
             return obj, "", page, rejection
         issue_data(db, obj, public=True)
-        return obj, version.content["title"], page, None
+        return obj, digest_message_title(obj), page, None
     except HTTPException:
         return None
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -671,7 +687,7 @@ def deliver(item_id, *, due_only=False):
                 item.error = "等待发送同一天较新的日报"
                 db.commit()
                 return
-        if now() - item.created_at > timedelta(days=2 if item.kind != "weekly" else 8):
+        if expired(item, obj, now()):
             item.status, item.error = "cancelled", "通知已过期，未发送旧内容"
             db.commit()
             return

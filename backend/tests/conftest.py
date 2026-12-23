@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
-from app import worker
+from app import login_throttle, worker
 from app.auth import hash_password
 from app.config import settings
 from app.db import Base, get_db, make_engine
@@ -25,6 +25,7 @@ def env(tmp_path, monkeypatch):
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    login_throttle.reset()
     monkeypatch.setattr(settings, "data_dir", tmp_path / "files")
     monkeypatch.setattr(settings, "generation_provider", "codex")
     monkeypatch.setattr(settings, "editorial_review_enabled", False)

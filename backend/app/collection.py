@@ -18,6 +18,7 @@ from . import generation
 from .codex_provider import GenerationFailure
 from .config import settings
 from .extraction import ImportFailure, canonical_url
+from .model_account import reservation_hold
 from .models import (
     CollectionBudget,
     CollectionContent,
@@ -478,6 +479,9 @@ def advance_item(db, item, plan, member, *, manual=False, event_owner=None, pres
                     publisher=item.config["publisher"],
                     nature=item.config["nature"],
                 )
+                if not manual and (reason := reservation_hold(db, at)):
+                    item.status, item.reason, item.updated_at = "ready", reason, at
+                    return imports, generations
                 try:
                     # Validate before reserving; a failure leaves no partial task or reservation.
                     generation.source_snapshot(

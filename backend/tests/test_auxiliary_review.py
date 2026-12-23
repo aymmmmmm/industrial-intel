@@ -111,7 +111,7 @@ def test_worker_never_approves_or_repeats_model(parsed, monkeypatch):
             "input_tokens": 10
         }
 
-    monkeypatch.setattr(aux, "run_codex", model)
+    monkeypatch.setattr("app.model_provider.run_codex", model)
     aux.run_review.run(t["id"])
     aux.run_review.run(t["id"])
     assert len(calls) == 1
@@ -130,7 +130,7 @@ def test_failed_calls_require_bounded_manual_retry(parsed, monkeypatch):
     def failure(*args):
         raise GenerationFailure("invalid_quote", "invalid")
 
-    monkeypatch.setattr(aux, "run_codex", failure)
+    monkeypatch.setattr("app.model_provider.run_codex", failure)
     aux.run_review.run(t["id"])
     assert c.post(url, json={"expected_revision": a["revision"], "retry": True}).status_code == 202
     aux.run_review.run(t["id"])
@@ -209,7 +209,7 @@ def test_model_result_rejects_fake_evidence_and_retains_usage(parsed, monkeypatc
             ],
         }, {"input_tokens": 123}
 
-    monkeypatch.setattr(aux, "run_codex", model)
+    monkeypatch.setattr("app.model_provider.run_codex", model)
     aux.run_review.run(t["id"])
     with sessions() as db:
         row = db.get(EditorialReviewTask, t["id"])
@@ -238,7 +238,7 @@ def test_fulltext_review_uses_paper_budget_and_same_model(parsed, monkeypatch):
         assert "<source_json>" in (directory / "prompt.txt").read_text()
         return {"summary": "测试", "reviewed_documents": [doc["id"]], "issues": []}, {}
 
-    monkeypatch.setattr(aux, "run_deepseek", model)
+    monkeypatch.setattr("app.model_provider.run_deepseek", model)
     aux.run_review.run(t["id"])
     with sessions() as db:
         assert db.get(EditorialReviewTask, t["id"]).status == "succeeded"

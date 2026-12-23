@@ -18,6 +18,7 @@ from .config import settings
 from .content import article_data, audit
 from .models import Article, ArticleVersion, AuditEntry, DigestIssue, DigestTask, DigestVersion, now
 from .schemas import Section, StrictModel
+from .workdays import is_workday
 
 TZ = ZoneInfo("Asia/Shanghai")
 Kind = Literal["daily", "weekly"]
@@ -200,7 +201,7 @@ def eligible_day(day, kind, config):
     return (
         day.weekday() == config.weekly_weekday
         if kind == "weekly"
-        else config.daily_weekends or day.weekday() < 5
+        else config.daily_weekends or is_workday(day)
     )
 
 

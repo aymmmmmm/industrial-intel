@@ -5,7 +5,7 @@ import json
 import re
 import socket
 import ssl
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -15,11 +15,39 @@ from pypdf import PdfReader
 from .config import settings
 
 
-PARSER_VERSION = "v6"
+PARSER_VERSION = "v7"
+# 这些站点的正文不在页面的 main 或首个 article 中，按已核对的结构提取：域名 -> (路径前缀, 正文选择器)。
+BODY_SELECTORS = {
+    "press.siemens.com": (
+        "/global/en/pressrelease/",
+        "article.c2-ct-press-release section.Intro, "
+        "article.c2-ct-press-release section.Row:not(.VisibleCols2)",
+    ),
+    "www.trendminer.com": ("/resources/", "main .text-rich-text.w-richtext"),
+    "www.uptimeai.com": ("/resources/", "div.resource-article__body"),
+    "www.luculent.net": ("/pc/newsdetail", "div.pain_content"),
+    "www.hollysys.com": ("/about-us/news/", "div.page_cont_le_top"),
+    "im-mining.com": ("/20", "div.post-content"),
+}
+# TrendMiner 资料页的结构化日期是网站系统的写入时间，以页面显示的发布日期为准。
+TRENDMINER_RESOURCE_DATE = ".blog-post-header1_date-wrapper .text-weight-semibold"
+# 已核对的正文页日期位置，均为发布日期而不是更新日期。
+DATE_SELECTORS = {
+    "www.taosdata.com": "p.gb-text-e3756217",
+    "www.supcon.com": "div.time.font16.marginT10",
+    "www.timecho.com": "header time",
+    "www.cosmoplat.com": "div.article-meta span.article-date",
+    "www.luculent.net": "div.pain_spot div.sub_text span:nth-of-type(2)",
+    "www.hollysys.com": "div.nllw_ri_time p",
+}
 
 
 class ImportFailure(ValueError):
     pass
+
+
+class TransientImportFailure(ImportFailure):
+    """The same request may succeed later, such as after a DNS or connection failure."""
 
 
 def canonical_url(url: str) -> str:
@@ -61,16 +89,20 @@ def doh_addresses(host: str) -> list[str]:
         connection.request("GET", f"/dns-query?{query}", headers={"Accept": "application/dns-json"})
         response = connection.getresponse()
         if response.status != 200:
-            raise ImportFailure("公共 DNS 服务不可用")
+            raise TransientImportFailure("公共 DNS 服务不可用")
         raw = response.read(32769)
         if len(raw) > 32768:
             raise ImportFailure("公共 DNS 响应超过限制")
         payload = json.loads(raw)
-        if payload.get("Status") != 0:
+        if payload.get("Status") == 3:
             raise ImportFailure("公共 DNS 未找到来源地址")
+        if payload.get("Status") != 0:
+            raise TransientImportFailure("公共 DNS 查询失败")
         return [answer["data"] for answer in payload.get("Answer", []) if answer.get("type") == 1]
+    except ImportFailure:
+        raise
     except (OSError, http.client.HTTPException, ValueError, KeyError):
-        raise ImportFailure("公共 DNS 查询失败") from None
+        raise TransientImportFailure("公共 DNS 查询失败") from None
     finally:
         connection.close()
 
@@ -95,7 +127,7 @@ def public_address(host: str, port: int) -> str:
             )
         )
     except OSError:
-        raise ImportFailure("来源域名无法解析") from None
+        raise TransientImportFailure("来源域名无法解析") from None
     if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
         raise ImportFailure("不能导入本机、内网或保留地址")
     return addresses[0]
@@ -142,7 +174,12 @@ def download(
                 current = canonical_url(urljoin(current, location))
                 continue
             if response.status != 200:
-                raise ImportFailure(f"来源返回 HTTP {response.status}")
+                failure = (
+                    TransientImportFailure
+                    if response.status == 429 or response.status >= 500
+                    else ImportFailure
+                )
+                raise failure(f"来源返回 HTTP {response.status}")
             media = response.getheader("Content-Type", "").split(";")[0].strip().lower()
             allowed = {"text/html", "application/xhtml+xml", "application/pdf"}
             if allow_feed:
@@ -159,7 +196,7 @@ def download(
                 raise ImportFailure("原文超过单次导入大小限制")
             return raw, media, current
         except (OSError, http.client.HTTPException):
-            raise ImportFailure("读取来源失败，可能是连接超时、网络或证书问题") from None
+            raise TransientImportFailure("读取来源失败，可能是连接超时、网络或证书问题") from None
         finally:
             conn.close()
     raise ImportFailure("来源重定向次数过多")
@@ -272,7 +309,10 @@ def parse_document(raw: bytes, media: str, *, pdf_reading_order=False, final_url
                 "article.c2-ct-press-release"
             ):
                 continue
-            node = soup.select_one(selector)
+            # 导航、侧栏和相关文章链接里的时间不属于当前文章。
+            node = next(
+                (n for n in soup.select(selector) if not n.find_parent(["nav", "aside", "footer", "a"])), None
+            )
             if node:
                 try:
                     published = date.fromisoformat(node.get(attr, "")[:10].replace("/", "-"))
@@ -282,16 +322,15 @@ def parse_document(raw: bytes, media: str, *, pdf_reading_order=False, final_url
         if published is None:
             # These verified article headers contain publication dates, not update timestamps.
             host = urlsplit(final_url).hostname
-            selector = {
-                "www.taosdata.com": "p.gb-text-e3756217",
-                "www.supcon.com": "div.time.font16.marginT10",
-            }.get(host)
+            selector = DATE_SELECTORS.get(host)
             nodes = soup.select(selector) if selector else []
             if len(nodes) == 1:
-                match = re.match(r"^(20\d{2}-\d{2}-\d{2})(?:\s|$)", nodes[0].get_text(" ", strip=True))
+                match = re.match(
+                    r"^(20\d{2})[-.年](\d{1,2})[-.月](\d{1,2})(?:日|\s|$)", nodes[0].get_text(" ", strip=True)
+                )
                 if match:
                     try:
-                        published = date.fromisoformat(match[1])
+                        published = date(*map(int, match.groups()))
                     except ValueError:
                         pass
         location = urlsplit(final_url)
@@ -301,6 +340,23 @@ def parse_document(raw: bytes, media: str, *, pdf_reading_order=False, final_url
             if release is None:
                 raise ImportFailure("TrendMiner 公告缺少正文，需检查页面结构")
             soup = release.extract()
+        if location.hostname == "www.trendminer.com" and location.path.startswith("/resources/"):
+            published = None
+            for node in soup.select(TRENDMINER_RESOURCE_DATE):
+                try:
+                    published = datetime.strptime(node.get_text(" ", strip=True), "%B %d, %Y").date()
+                    break
+                except ValueError:
+                    continue
+        prefix, selector = BODY_SELECTORS.get(location.hostname, (None, None))
+        if prefix and location.path.startswith(prefix):
+            sections = soup.select(selector)
+            if not sections:
+                raise ImportFailure("页面缺少正文区域，需检查页面结构")
+            # 有的页面把正文放在 header 中，须在清理页面框架之前取出。
+            soup = soup.new_tag("div")
+            for section in sections:
+                soup.append(section.extract())
         for node in soup.select("script,style,nav,header,footer,aside,noscript,form"):
             node.decompose()
         main = soup.find("main")

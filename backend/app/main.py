@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 from .operations import router as operations_router
-from . import worker
+from . import login_throttle, worker
 from .generation_api import router as generation_router
 from .collection_api import router as collection_router
 from .digest_api import router as digest_router
@@ -108,18 +108,15 @@ def health(db: Session = Depends(get_db)):
 @app.post("/api/auth/login")
 def login(data: LoginInput, request: Request, response: Response, db: Session = Depends(get_db)):
     check_origin(request)
+    client = request.client.host if request.client else ""
+    if login_throttle.blocked(data.username, client):
+        raise HTTPException(429, "尝试次数过多，请稍后再试")
     member = db.scalar(select(Member).where(Member.username == data.username).with_for_update())
     valid = verify_password(data.password, member.password_hash if member else DUMMY_PASSWORD)
-    if member and member.locked_until and utc(member.locked_until) > now():
-        raise HTTPException(429, "尝试次数过多，请稍后再试")
     if not member or not valid or not member.active:
-        if member:
-            member.failed_logins += 1
-            if member.failed_logins >= 5:
-                member.locked_until = now() + timedelta(minutes=15)
-            db.commit()
+        login_throttle.record_failure(data.username, client)
         raise HTTPException(401, "账号、密码或成员状态无效")
-    member.failed_logins, member.locked_until = 0, None
+    login_throttle.clear(data.username, client)
     token = secrets.token_urlsafe(32)
     record = LoginSession(
         member_id=member.id,
@@ -165,8 +162,11 @@ def change_password(
     member: Member = Depends(require_member),
     db: Session = Depends(get_db),
 ):
-    if member.locked_until and utc(member.locked_until) > now():
-        raise HTTPException(429, "尝试次数过多，请稍后再试")
+    if member.locked_until:
+        if utc(member.locked_until) > now():
+            raise HTTPException(429, "尝试次数过多，请稍后再试")
+        # 锁定期结束后重新计数，避免再错一次就继续锁定。
+        member.failed_logins, member.locked_until = 0, None
     if not verify_password(data.current_password, member.password_hash):
         member.failed_logins += 1
         if member.failed_logins >= 5:
@@ -196,7 +196,9 @@ def overview(_member: Member = Depends(require_admin), db: Session = Depends(get
         "generation": {
             "available": settings.generation_enabled,
             "provider": settings.generation_provider,
-            "provider_label": "DeepSeek" if settings.generation_provider == "deepseek" else "Codex",
+            "provider_label": {"deepseek": "DeepSeek", "internal": "内部模型"}.get(
+                settings.generation_provider, "Codex"
+            ),
             "model": settings.generation_model,
             "reasoning_effort": settings.generation_effort,
             "reason": (
@@ -273,9 +275,9 @@ def retry_import(task_id: str, member: Member = Depends(require_admin), db: Sess
     task = db.scalar(select(ImportTask).where(ImportTask.id == task_id).with_for_update())
     if not task:
         raise HTTPException(404, "导入任务不存在")
-    if task.status not in {"failed", "queued"} or task.attempts >= 3:
-        raise HTTPException(409, "任务正在处理、已完成，或已达到三次处理上限")
-    task.status, task.error = "queued", None
+    if task.status not in {"failed", "queued"} or task.attempts >= worker.MAX_IMPORT_ATTEMPTS:
+        raise HTTPException(409, "任务正在处理、已完成，或已达到五次处理上限")
+    task.status, task.error, task.finished_at = "queued", None, None
     audit(db, member, "import.retry", task.id)
     db.commit()
     if not worker.dispatch(task.id):

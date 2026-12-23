@@ -1,3 +1,4 @@
+import json
 import socket
 from io import BytesIO
 
@@ -6,7 +7,8 @@ from reportlab.pdfgen import canvas
 
 from app import extraction
 from app.extraction import ImportFailure, canonical_url, download, parse_document, public_address
-from app.config import settings
+from app.collection import PlanInput
+from app.config import PROJECT_ROOT, settings
 from conftest import HTML
 
 
@@ -123,7 +125,7 @@ def test_leaf_div_article_body_and_publication_date():
     assert result["published_date"].isoformat() == "2026-10-19"
     assert len(result["blocks"]) == 2
     assert "When new orders" in result["blocks"][0]["text"]
-    assert result["parser_version"] == "v6"
+    assert result["parser_version"] == "v7"
 
 
 def test_pdf_explicit_publication_date():
@@ -183,7 +185,7 @@ def test_related_article_card_outside_main_is_not_the_original_body():
     body = " ".join(b["text"] for b in parsed["blocks"])
     assert "asset models" in body and "explicit upgrade" in body
     assert "teaser" not in body
-    assert parsed["parser_version"] == "v6"
+    assert parsed["parser_version"] == "v7"
 
 
 def test_article_inside_main_remains_the_body():
@@ -253,3 +255,69 @@ def test_trendminer_release_uses_article_text_inside_header():
     assert [b["text"] for b in result["blocks"]] == ["New release can compare batch performance across production periods."]
     with pytest.raises(ImportFailure, match="TrendMiner"):
         parse_document(b"<main>Subscribe to a newsletter for latest updates.</main>", "text/html", final_url=url)
+
+
+def test_siemens_release_reads_article_sections_not_navigation():
+    raw = b"""<main><p>{"navigation": "shared by every page"}</p></main>
+    <article class="c2-ct-press-release"><noscript><p>This page requires JavaScript.</p></noscript>
+    <div><p>Please use another Browser to view this page.</p></div>
+    <section class="Intro Press Release"><p>Fischer Sports connects ski design and manufacturing data.</p></section>
+    <section class="container Row"><p>Variant design time was cut by up to 80 percent.</p></section>
+    <section class="container Row VisibleCols2"><p>For this press release PDF Download</p></section></article>"""
+    url = "https://press.siemens.com/global/en/pressrelease/fischer"
+    assert [b["text"] for b in parse_document(raw, "text/html", final_url=url)["blocks"]] == [
+        "Fischer Sports connects ski design and manufacturing data.",
+        "Variant design time was cut by up to 80 percent.",
+    ]
+    with pytest.raises(ImportFailure, match="正文区域"):
+        parse_document(b"<main><p>Navigation only, no article sections.</p></main>", "text/html", final_url=url)
+
+
+def test_trendminer_resource_uses_displayed_date_and_body():
+    raw = b"""<script type="application/ld+json">{"@type":"BlogPosting","datePublished":"2026-12-21T14:21:48Z"}</script>
+    <main><header><div class="blog-post-header1_date-wrapper"><div class="text-weight-semibold">%s</div></div>
+    <div class="text-rich-text w-richtext"><p>The buffer tank overflowed above a certain basis weight.</p></div></header>
+    <article><p>Related: another customer story card.</p></article></main>"""
+    url = "https://www.trendminer.com/resources/tank"
+    parsed = parse_document(raw % b"December 17, 2026", "text/html", final_url=url)
+    assert str(parsed["published_date"]) == "2026-12-17"
+    assert [b["text"] for b in parsed["blocks"]] == ["The buffer tank overflowed above a certain basis weight."]
+    assert parse_document(raw % b"5 min read", "text/html", final_url=url)["published_date"] is None
+
+
+@pytest.mark.parametrize(
+    ("url", "markup"),
+    [
+        ("https://www.timecho.com/blog/a", "<header><time>2026年12月7日</time></header>"),
+        (
+            "https://www.cosmoplat.com/news-detail/1",
+            '<div class="article-meta"><span class="article-date">2026-12-07</span></div>',
+        ),
+        (
+            "https://www.luculent.net/pc/newsdetail?id=1",
+            '<div class="pain_spot"><div class="sub_text"><span>行业动态</span><span>2026.12.07</span><span>煤机</span></div></div>',
+        ),
+        (
+            "https://www.hollysys.com/about-us/news/1",
+            '<div class="nllw_ri_time"><p>2026.12.07</p></div>',
+        ),
+    ],
+)
+def test_domestic_article_displayed_dates(url, markup):
+    raw = f"<body>{markup}<div class='pain_content page_cont_le_top'><p>工厂项目的正文内容，说明实施范围、接入的设备数量、上线后的运行结果，以及仍然需要人工处理的环节。</p></div></body>".encode()
+    assert str(parse_document(raw, "text/html", final_url=url)["published_date"]) == "2026-12-07"
+
+
+def test_fixed_source_configs_are_valid_and_unique():
+    configs = json.loads((PROJECT_ROOT / "configs/fixed-sources.json").read_text())
+    plans = [PlanInput.model_validate(item) for item in configs]
+    assert len({plan.name for plan in plans}) == len(plans)
+
+
+def test_case_sites_read_body_without_archive_or_related_cards():
+    page = b"""<body><ul><li>News All December 2026 November 2026 October 2026</li></ul>
+    <div class="post-content resource-article__body"><p>The crusher settings were predicted before the ore type changed.</p></div>
+    <div class="related"><p>Another resource card that belongs to a different case study.</p></div></body>"""
+    for url in ("https://im-mining.com/2026/12/21/crusher", "https://www.uptimeai.com/resources/crusher"):
+        blocks = parse_document(page, "text/html", final_url=url)["blocks"]
+        assert [b["text"] for b in blocks] == ["The crusher settings were predicted before the ore type changed."]

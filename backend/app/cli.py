@@ -17,9 +17,6 @@ def main():
     create.add_argument("--role", choices=["admin", "member"], default="member")
     sub.add_parser("recover-imports")
     sub.add_parser("recover-generations")
-    recover_daily = sub.add_parser("recover-daily-output", help="将旧自动日报的已保存输出恢复为待审核草稿")
-    recover_daily.add_argument("issue_id")
-    recover_daily.add_argument("--owner", required=True)
     seed = sub.add_parser("seed-collection")
     seed.add_argument("--owner", required=True)
     seed.add_argument("--enable", action="store_true")
@@ -33,21 +30,6 @@ def main():
         from .worker import recover_generations
 
         print(f"重新提交 {recover_generations()} 个等待生成任务")
-        return
-    if args.command == "recover-daily-output":
-        from .codex_provider import GenerationFailure
-        from .digest_worker import recover_daily_output
-
-        with SessionLocal() as db:
-            member = db.scalar(select(Member).where(Member.username == args.owner))
-            if not member or not member.active or member.role != "admin":
-                parser.error("需要有效管理员账号")
-            try:
-                recovered = recover_daily_output(db, args.issue_id, member)
-            except GenerationFailure as exc:
-                parser.error(str(exc))
-            db.commit()
-        print("已恢复草稿，等待人工审核发布" if recovered else "本期已有汇总版本")
         return
     if args.command == "seed-collection":
         import json

@@ -14,6 +14,7 @@ from .db import get_db
 from .generation import is_morning_fallback
 from .models import Article, Member, PublicationPolicy, PublicationReview, now
 from .schemas import StrictModel
+from .workdays import is_workday
 from .worker import celery, SessionLocal
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -123,8 +124,8 @@ def execute(db, at, *, manual=False):
     if not p or not p.enabled:
         return {"published": [], "reason": "排期已暂停"}
     local = at.astimezone(TZ)
-    if local.weekday() >= 5:
-        return {"published": [], "reason": "周末不自动发布"}
+    if not is_workday(local.date()):
+        return {"published": [], "reason": "非工作日不自动发布"}
     if not manual and not time(8) <= local.time() < PUBLISH_END:
         return {"published": [], "reason": "未到发布时段"}
     available = max(0, 3 - published_count(db, local.date()))
@@ -140,7 +141,13 @@ def execute(db, at, *, manual=False):
             owner,
             "article.scheduled_publish",
             a.id,
-            {"version": v.number, "relevance": review.relevance, "day": str(local.date()), "manual": manual},
+            {
+                "version": v.number,
+                "relevance": review.relevance,
+                "day": str(local.date()),
+                "manual": manual,
+                "accepted_warnings": getattr(review, "accepted_warnings", 0),
+            },
         )
         published.append(a.id)
     db.flush()
@@ -158,7 +165,7 @@ def overview(_member=Depends(require_admin), db=Depends(get_db)):
     cursor = day + timedelta(days=1) if at.time() >= PUBLISH_END else day
     planned = {}
     while eligible:
-        if cursor.weekday() >= 5:
+        if not is_workday(cursor):
             cursor += timedelta(days=1)
             continue
         candidates = [r for r in eligible if not reason(db, r[0], r[1], r[2], cursor)]

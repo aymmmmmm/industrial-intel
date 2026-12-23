@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app import deepseek_provider, paper_generation as pg
+from app import paper_generation as pg
 from app.codex_provider import GenerationFailure
 from app.config import settings
+from app.model_provider import run_model
 from app.models import CollectionBudget, CollectionItem, GenerationTask
 from test_collection import pipeline as pipeline, discover, import_items
 from test_deepseek import connect, envelope
@@ -106,12 +107,17 @@ def task_source():
 
 def make_task(source):
     return SimpleNamespace(
+        provider="deepseek",
         model="deepseek-flash",
         reasoning_effort="low",
         source_snapshot=source,
         prompt="Return JSON",
         output_schema={"type": "object"},
     )
+
+
+def call_deepseek(directory, model, effort, timeout, max_tokens):
+    return run_model(directory, "deepseek", model, effort, timeout=timeout, max_tokens=max_tokens)
 
 
 def test_segment_coverage_and_reuse_after_failure(tmp_path):
@@ -207,7 +213,7 @@ def test_retry_only_bounded_output_length(tmp_path, monkeypatch, finish, status,
     connect(monkeypatch, handler)
     source = {"processing": {"mode": "direct", "max_tokens": 32768, "retry_max_tokens": 65536}}
     with pytest.raises(GenerationFailure):
-        pg.run_pipeline(make_task(source), tmp_path, deepseek_provider.run_deepseek)
+        pg.run_pipeline(make_task(source), tmp_path, call_deepseek)
     assert budgets == [32768, 65536][:count]
     log = json.loads((tmp_path / "execution.json").read_text())
     assert len(log["calls"]) == count
@@ -268,7 +274,7 @@ def test_length_retry_success_retains_both_call_usages(tmp_path, monkeypatch):
 
     connect(monkeypatch, handler)
     task = make_task({"processing": {"mode": "direct", "max_tokens": 32768, "retry_max_tokens": 65536}})
-    raw, used = pg.run_pipeline(task, tmp_path, deepseek_provider.run_deepseek)
+    raw, used = pg.run_pipeline(task, tmp_path, call_deepseek)
     assert raw == {"ok": True} and used["output_tokens"] == 32868
     assert calls == [32768, 65536]
 

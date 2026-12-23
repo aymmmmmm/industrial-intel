@@ -1,15 +1,27 @@
-"""Bounded DeepSeek JSON generation with private credentials and sanitized logs."""
+"""Bounded JSON generation through DeepSeek or an internal OpenAI-compatible endpoint."""
 
 import asyncio
 import json
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 from .codex_provider import GenerationFailure
+from .config import settings
 
 API_URL = "https://api.deepseek.com/chat/completions"
 DEFAULT_IO_TIMEOUT = 60
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    name: str
+    label: str
+    url: str
+    options: dict
+    # 接口能按 JSON Schema 约束输出时使用严格格式。
+    strict_schema: bool
 
 
 def read_key(path: Path) -> str:
@@ -43,28 +55,52 @@ def usage_data(value):
     return result
 
 
-def run_deepseek(
+def run_deepseek(run_dir, model, effort, timeout, key_path, max_tokens, *, full_read_budget=False):
+    endpoint = Endpoint(
+        "deepseek",
+        "DeepSeek",
+        API_URL,
+        {"thinking": {"type": "enabled"}, "reasoning_effort": effort},
+        strict_schema=False,
+    )
+    return _run_chat(endpoint, run_dir, model, effort, timeout, key_path, max_tokens, full_read_budget)
+
+
+def run_internal(run_dir, model, effort, timeout, key_path, max_tokens, **_):
+    if not settings.internal_model_url or not model:
+        raise GenerationFailure("missing_internal_model", "内部模型的地址或名称未配置，未调用模型")
+    options = {"reasoning_effort": effort}
+    endpoint = Endpoint("internal", "内部模型", settings.internal_model_url, options, strict_schema=True)
+    # 该服务写完全文才返回，读取等待使用任务的全部时限。
+    return _run_chat(endpoint, run_dir, model, effort, timeout, key_path, max_tokens, True)
+
+
+def _run_chat(
+    endpoint: Endpoint,
     run_dir: Path,
     model: str,
     effort: str,
     timeout: int,
-    key_path: Path,
+    key_path: Path | None,
     max_tokens: int,
-    *,
-    full_read_budget: bool = False,
+    full_read_budget: bool,
 ):
     started = time.monotonic()
     usage, actual_model, outcome, status = None, None, "failed", None
     finish_reason = None
     try:
-        key = read_key(key_path)
+        headers = {"Authorization": "Bearer " + read_key(key_path)} if key_path else {}
         schema = json.loads((run_dir / "schema.json").read_text())
         payload = {
             "model": model,
             "stream": False,
-            "thinking": {"type": "enabled"},
-            "reasoning_effort": effort,
-            "response_format": {"type": "json_object"},
+            **endpoint.options,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "result", "strict": True, "schema": schema},
+            }
+            if endpoint.strict_schema
+            else {"type": "json_object"},
             "max_tokens": max_tokens,
             "messages": [
                 {
@@ -80,7 +116,7 @@ def run_deepseek(
         }
         (run_dir / "provider-request.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2))
         network_timeout = httpx.Timeout(min(timeout, DEFAULT_IO_TIMEOUT), connect=min(timeout, 15))
-        request = {"headers": {"Authorization": "Bearer " + key}, "json": payload}
+        request = {"headers": headers, "json": payload}
         data = bytearray()
 
         def check_status(response):
@@ -88,12 +124,12 @@ def run_deepseek(
             status = response.status_code
             if status != 200:
                 reasons = {
-                    401: ("authentication", "DeepSeek 密钥验证失败"),
-                    402: ("insufficient_balance", "DeepSeek 账户余额不足"),
-                    429: ("rate_limit", "DeepSeek 请求受限，请稍后手动重试"),
+                    401: ("authentication", f"{endpoint.label} 密钥验证失败"),
+                    402: ("insufficient_balance", f"{endpoint.label} 账户余额不足"),
+                    429: ("rate_limit", f"{endpoint.label} 请求受限，请稍后手动重试"),
                 }
                 code, message = reasons.get(
-                    status, ("deepseek_http_error", f"DeepSeek 请求失败（HTTP {status}）")
+                    status, ("http_error", f"{endpoint.label} 请求失败（HTTP {status}）")
                 )
                 raise GenerationFailure(code, message + "；未自动重试")
 
@@ -102,7 +138,7 @@ def run_deepseek(
                 raise GenerationFailure("timeout", f"生成超过 {timeout} 秒，已停止等待；未自动重试")
             data.extend(chunk)
             if len(data) > 4_000_000:
-                raise GenerationFailure("response_too_large", "DeepSeek 响应超过大小限制")
+                raise GenerationFailure("response_too_large", f"{endpoint.label} 响应超过大小限制")
 
         if full_read_budget:
             network_timeout.read = timeout
@@ -111,7 +147,7 @@ def run_deepseek(
                 async with httpx.AsyncClient(
                     timeout=network_timeout, trust_env=False, follow_redirects=False
                 ) as client:
-                    async with client.stream("POST", API_URL, **request) as response:
+                    async with client.stream("POST", endpoint.url, **request) as response:
                         check_status(response)
                         async for chunk in response.aiter_bytes():
                             add_chunk(chunk)
@@ -125,7 +161,7 @@ def run_deepseek(
                 raise GenerationFailure("timeout", f"生成超过 {timeout} 秒，已停止等待；未自动重试") from None
         else:
             with httpx.Client(timeout=network_timeout, trust_env=False, follow_redirects=False) as client:
-                with client.stream("POST", API_URL, **request) as response:
+                with client.stream("POST", endpoint.url, **request) as response:
                     check_status(response)
                     for chunk in response.iter_bytes():
                         add_chunk(chunk)
@@ -143,36 +179,36 @@ def run_deepseek(
                 raise ValueError("choice type")
             finish_reason = choice.get("finish_reason")
             if finish_reason != "stop":
-                raise GenerationFailure("incomplete_response", "DeepSeek 未完整结束输出，结果未保存为草稿")
+                raise GenerationFailure("incomplete_response", f"{endpoint.label} 未完整结束输出，结果未保存为草稿")
             message = choice["message"]
             if not isinstance(message, dict):
                 raise ValueError("message type")
             if message.get("tool_calls") or message.get("function_call"):
-                raise GenerationFailure("unexpected_tool", "DeepSeek 返回未允许的工具调用")
+                raise GenerationFailure("unexpected_tool", f"{endpoint.label} 返回未允许的工具调用")
             content = message.get("content")
             if not isinstance(content, str) or not content.strip():
-                raise GenerationFailure("empty_response", "DeepSeek 返回空白结果；未自动重试")
+                raise GenerationFailure("empty_response", f"{endpoint.label} 返回空白结果；未自动重试")
             if len(content.encode()) > 1_000_000:
-                raise GenerationFailure("response_too_large", "DeepSeek 正文超过大小限制")
+                raise GenerationFailure("response_too_large", f"{endpoint.label} 正文超过大小限制")
             (run_dir / "provider-content.txt").write_text(content)
             result = json.loads(content)
             if not isinstance(result, dict):
                 raise ValueError("not an object")
         except (ValueError, KeyError, TypeError, IndexError):
-            raise GenerationFailure("invalid_json", "DeepSeek 返回结果不是有效 JSON 对象") from None
+            raise GenerationFailure("invalid_json", f"{endpoint.label} 返回结果不是有效 JSON 对象") from None
         # Reasoning text and authentication headers are deliberately not persisted.
         (run_dir / "response.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
         outcome = "succeeded"
         return result, usage
     except httpx.TimeoutException:
-        raise GenerationFailure("timeout", "DeepSeek 请求超时；未自动重试") from None
+        raise GenerationFailure("timeout", f"{endpoint.label} 请求超时；未自动重试") from None
     except httpx.HTTPError:
-        raise GenerationFailure("network_error", "DeepSeek 网络请求失败；未自动重试") from None
+        raise GenerationFailure("network_error", f"{endpoint.label} 网络请求失败；未自动重试") from None
     finally:
         (run_dir / "execution.json").write_text(
             json.dumps(
                 {
-                    "provider": "deepseek",
+                    "provider": endpoint.name,
                     "model": model,
                     "actual_model": actual_model if isinstance(actual_model, str) else None,
                     "reasoning_effort": effort,

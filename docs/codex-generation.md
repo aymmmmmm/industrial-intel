@@ -40,7 +40,7 @@ INTEL_GENERATION_MAX_SOURCE_CHARS=180000
 
 工具使用被限制为只读沙箱，并关闭 shell、浏览器、搜索、应用连接和多智能体等能力；原文作为文本直接传入，要求不执行原文中的指令。任务不会因文章内容而安装软件、访问外部资料或执行设备操作。
 
-推荐从根目录使用 `python3 scripts/dev-services.py start` 同时启动 API、导入、生成和定时调度进程。也可分别执行 `make api`、`make worker`、`make generation-worker`。导入进程只消费 celery 队列，生成进程只消费 generation 队列。
+开发环境从根目录分别执行 `make api`、`make worker`、`make generation-worker` 和 `make scheduler`。导入进程只消费 celery 队列，生成进程只消费 generation 队列。
 
 ## 状态、失败与用量
 

@@ -48,7 +48,7 @@ def output(document):
 
 def test_morning_marker_decodes_legacy_pdf_snapshot_with_nul(ready, monkeypatch):
     client, sessions, _, document, _ = ready
-    monkeypatch.setattr(worker, "run_codex", lambda *args: (output(document), None))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: (output(document), None))
     task_id = client.post("/api/admin/generations", json=request(document)).json()["id"]
     worker.generate_article.run(task_id)
     with sessions() as db:
@@ -72,7 +72,7 @@ def test_generate_draft_and_duplicate_delivery(ready, monkeypatch):
         assert (directory / "source.json").is_file()
         return output(document), {"input_tokens": 100, "output_tokens": 200}
 
-    monkeypatch.setattr(worker, "run_codex", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", provider)
     result = client.post("/api/admin/generations", json=request(document))
     assert result.status_code == 202
     task = result.json()
@@ -122,7 +122,7 @@ def test_invalid_generation_rolls_back_all_content(ready, monkeypatch, mutation,
         raw["content"]["summary"]["reading"] = ""
     if mutation == "insight":
         raw["content"]["insight"]["blocks"][0]["evidence_ids"] = []
-    monkeypatch.setattr(worker, "run_codex", lambda *args: (raw, None))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: (raw, None))
     task = client.post("/api/admin/generations", json=request(document)).json()
     with sessions() as db:
         before = db.scalar(select(func.count()).select_from(Evidence))
@@ -162,7 +162,7 @@ def test_generation_only_recovers_output_that_still_meets_article_and_evidence_c
     elif case == "too_few_evidence":
         raw["content"]["reading"]["blocks"][0]["evidence_ids"].remove("e3")
 
-    monkeypatch.setattr(worker, "run_codex", lambda *args: (raw, None))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: (raw, None))
     task = client.post("/api/admin/generations", json=request(document)).json()
     worker.generate_article.run(task["id"])
     result = client.get(f"/api/admin/generations/{task['id']}").json()
@@ -204,7 +204,7 @@ def test_failure_manual_retry_and_frozen_input(ready, monkeypatch):
         calls.append(1)
         raise GenerationFailure("timeout", "生成超时")
 
-    monkeypatch.setattr(worker, "run_codex", fail)
+    monkeypatch.setattr("app.model_provider.run_codex", fail)
     task = client.post("/api/admin/generations", json=request(document)).json()
     for attempt in range(1, 4):
         worker.generate_article.run(task["id"])
@@ -238,7 +238,7 @@ def test_no_overwrite_existing_article(ready, monkeypatch):
         "/api/admin/articles",
         json={"event_key": document["final_url"], "content": full_content(evidence["id"])},
     ).json()
-    monkeypatch.setattr(worker, "run_codex", lambda *args: (output(document), None))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: (output(document), None))
     worker.generate_article.run(task["id"])
     assert client.get(f"/api/admin/generations/{task['id']}").json()["error_code"] == "article_exists"
     assert client.get(f"/api/admin/articles/{created['id']}").json()["revision"] == 1
@@ -304,7 +304,7 @@ def test_failed_output_keeps_reported_usage(ready, monkeypatch):
         )
         raise GenerationFailure("invalid_json", "输出无法解析")
 
-    monkeypatch.setattr(worker, "run_codex", invalid_response)
+    monkeypatch.setattr("app.model_provider.run_codex", invalid_response)
     task = client.post("/api/admin/generations", json=request(document)).json()
     worker.generate_article.run(task["id"])
     result = client.get(f"/api/admin/generations/{task['id']}").json()

@@ -61,7 +61,46 @@ def citations(db, body):
     return rows
 
 
-def result_reason(db, check, source, *, article=False):
+def new_warnings_after_repair(db, article, check, issues):
+    """返回自动修订后可以只记录的意见：复审对未改动句子新提的表述类提醒。"""
+    from .content_recovery import repair_targets
+
+    applied = db.scalars(
+        select(AuditEntry.details).where(
+            AuditEntry.action == "article.candidate_applied", AuditEntry.target_id == article.id
+        )
+    )
+    if not any(d.get("version") == check.version and d.get("automatic_repair") for d in applied):
+        return []
+    earlier = db.scalars(
+        select(EditorialReviewTask)
+        .where(
+            EditorialReviewTask.article_id == article.id,
+            EditorialReviewTask.version < check.version,
+            EditorialReviewTask.status == "succeeded",
+        )
+        .order_by(EditorialReviewTask.version.desc())
+    ).all()
+    if not earlier:
+        return []
+    reviewed_body = earlier[0].source_snapshot["article"]
+    raised = [issue["claim"].strip() for review in earlier for issue in review.result["issues"]]
+
+    def is_new_warning(issue):
+        claim = issue["claim"].strip()
+        repeated = any(claim in old or old in claim for old in raised)
+        # 同一部分的上一版正文中已有这句话，说明它不是本次修订写入的内容。
+        return (
+            issue["severity"] == "warning"
+            and issue["kind"] == "wording"
+            and not repeated
+            and bool(repair_targets(reviewed_body, [issue]))
+        )
+
+    return [issue for issue in issues if is_new_warning(issue)]
+
+
+def result_reason(db, check, source, *, article=None):
     from .auxiliary_review import validate_result
 
     if not check:
@@ -76,8 +115,12 @@ def result_reason(db, check, source, *, article=False):
     if check.source_snapshot != source:
         return "正文或来源已变化，旧检查结果不能放行"
     result = validate_result(check.result, source)
-    if result["issues"]:
-        return "；".join(i["explanation"] for i in result["issues"])
+    issues = result["issues"]
+    if article and issues:
+        accepted = new_warnings_after_repair(db, article, check, issues)
+        issues = [issue for issue in issues if issue not in accepted]
+    if issues:
+        return "；".join(i["explanation"] for i in issues)
     if article and (
         result["relevance"] not in {"direct", "adjacent"} or not result["relevance_reason"].strip()
     ):
@@ -101,16 +144,22 @@ def article_review(db, article, version, human_review):
 
     try:
         source = snapshot(db, article, version)
-        reason = result_reason(db, check, source, article=True)
+        reason = result_reason(db, check, source, article=article)
     except (GenerationFailure, ValidationError, KeyError, TypeError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, GenerationFailure) else "来源或检查记录不完整，留待审核"
+    # 没有拦截原因时，剩余意见都是修订后放行的新提醒。
+    accepted = check.result["issues"] if not reason else []
+    note = reason or check.result["summary"]
+    if accepted:
+        note = "已放行修订后的新提醒：" + "；".join(i["explanation"] for i in accepted)
     return SimpleNamespace(
         version=version.number,
         decision="automatic" if not reason else "pending",
         relevance=(check.result or {}).get("relevance", "unknown") if check else "unknown",
         reviewed_by=check.requested_by if check else version.author_id,
         reviewed_at=check.finished_at if check and check.finished_at else version.created_at,
-        note=reason or check.result["summary"],
+        note=note,
+        accepted_warnings=len(accepted),
         automatic_error=reason,
         automatic_review_id=check.id if check else None,
     )

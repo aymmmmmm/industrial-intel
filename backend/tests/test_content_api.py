@@ -1,9 +1,11 @@
 from copy import deepcopy
 from datetime import timedelta
 
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from app import worker
+from app import login_throttle, worker
+from app.main import app
 from app.models import ArticleVersion, DocumentVersion, ImportTask, LoginSession, Member, now
 from conftest import HTML, full_content, sign_in
 
@@ -39,7 +41,7 @@ def test_member_disabled_and_session_expired(env):
     assert client.get("/api/articles").status_code == 401
 
 
-def test_login_lockout(env):
+def test_login_lockout(env, monkeypatch):
     client, _, _ = env
     for _ in range(5):
         assert (
@@ -51,6 +53,22 @@ def test_login_lockout(env):
         ).status_code
         == 429
     )
+    # 其他来源地址的本人仍可登录；等待时间过后重新计数，再错一次不会继续锁定。
+    other = TestClient(app, client=("203.0.113.9", 50000))
+    correct = {"username": "admin", "password": "test-password-123"}
+    assert other.post("/api/auth/login", json=correct).status_code == 200
+    later = now() + login_throttle.WINDOW
+    monkeypatch.setattr(login_throttle, "now", lambda: later)
+    wrong = {"username": "admin", "password": "wrong"}
+    assert client.post("/api/auth/login", json=wrong).status_code == 401
+    assert client.post("/api/auth/login", json=correct).status_code == 200
+
+
+def test_account_limit_stops_guessing_from_many_addresses(env):
+    for number in range(login_throttle.ACCOUNT_LIMIT):
+        login_throttle.record_failure("admin", f"198.51.100.{number}")
+    assert login_throttle.blocked("admin", "203.0.113.9")
+    assert not login_throttle.blocked("reader", "203.0.113.9")
 
 
 def test_import_request_id_and_document_deduplication(parsed):
@@ -104,7 +122,7 @@ def test_failed_import_and_dispatch_recovery(admin, monkeypatch):
     monkeypatch.setattr(
         worker, "download", lambda _: (b"<html>empty</html>", "text/html", "https://source.example/fail")
     )
-    for attempt in range(3):
+    for attempt in range(worker.MAX_IMPORT_ATTEMPTS):
         if attempt:
             assert client.post(f"/api/admin/imports/{task['id']}/retry").status_code == 200
         worker.import_document.run(task["id"])

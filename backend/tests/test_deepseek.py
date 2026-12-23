@@ -131,7 +131,7 @@ def test_weekly_review_waits_for_json_and_keeps_total_deadline(run, monkeypatch)
         (401, "authentication"),
         (402, "insufficient_balance"),
         (429, "rate_limit"),
-        (500, "deepseek_http_error"),
+        (500, "http_error"),
     ],
 )
 def test_http_errors_do_not_retry_or_leak_body(run, monkeypatch, status, code):
@@ -188,8 +188,8 @@ def test_deepseek_article_uses_frozen_provider_and_stays_draft(ready, monkeypatc
         calls.append((model, effort))
         return output(document), {"total_tokens": 30}
 
-    monkeypatch.setattr(worker, "run_deepseek", provider)
-    monkeypatch.setattr(worker, "run_codex", lambda *args: pytest.fail("wrong provider"))
+    monkeypatch.setattr("app.model_provider.run_deepseek", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: pytest.fail("wrong provider"))
     monkeypatch.setattr(settings, "generation_provider", "codex")
     worker.generate_article.run(task["id"])
     result = client.get("/api/admin/generations/" + task["id"]).json()
@@ -219,8 +219,8 @@ def test_deepseek_digest_uses_same_adapter_and_stays_draft(published, monkeypatc
         assert source["articles"]
         return digest_output(source), {"total_tokens": 30}
 
-    monkeypatch.setattr(worker, "run_deepseek", provider)
-    monkeypatch.setattr(worker, "run_codex", lambda *args: pytest.fail("wrong provider"))
+    monkeypatch.setattr("app.model_provider.run_deepseek", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *args: pytest.fail("wrong provider"))
     dw.generate_digest.run(issue["task"]["id"])
     result = client.get("/api/admin/digests/" + issue["id"]).json()
     assert result["task"]["provider"] == "deepseek"

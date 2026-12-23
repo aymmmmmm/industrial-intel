@@ -65,6 +65,7 @@ class Candidate:
     publisher: str
     lookback: int
     listed_title: str = ""
+    morning_fallback: bool = False
 
     @cached_property
     def event(self):
@@ -77,7 +78,7 @@ class Candidate:
 
     @cached_property
     def relevance(self):
-        if self.category == "application" or TRAINING.search(self.title):
+        if self.morning_fallback or TRAINING.search(self.title):
             return "adjacent"
         if self.category == "timeseries" and (
             SPECIALIZED_APPLICATION.search(self.title) or not METHOD.search(self.title)
@@ -105,9 +106,10 @@ def selection_history(db, at):
         )
     )
     # The reservation key identifies the originating candidate even when other items reuse its task.
-    for created, key, url, config, title, listed, published in db.execute(
+    for created, status, key, url, config, title, listed, published in db.execute(
         select(
             GenerationTask.created_at,
+            GenerationTask.status,
             GenerationTask.request_key,
             DocumentVersion.final_url,
             CollectionItem.config,
@@ -121,15 +123,19 @@ def selection_history(db, at):
     ):
         # Manual tasks also protect a paper event while its first draft is still in flight.
         event = ArticleCreate.event_identifier(url)
+        # 失败任务没有产生文章，不能阻止同一事件的新版本参选。
+        owns_event = status != "failed"
         if not config:
-            history.event_owners.setdefault(event, "")
+            if owns_event:
+                history.event_owners.setdefault(event, "")
             continue
         category = collection.effective_category(config)
         publisher = config["publisher"]
-        history.event_owners[event] = key.removeprefix("collection-generate:")
-        alias = release_key(title, listed, publisher, published)
-        if alias and category not in {"timeseries", "phm"}:
-            history.event_owners[alias] = history.event_owners[event]
+        if owns_event:
+            history.event_owners[event] = key.removeprefix("collection-generate:")
+            alias = release_key(title, listed, publisher, published)
+            if alias and category not in {"timeseries", "phm"}:
+                history.event_owners[alias] = history.event_owners[event]
         if created >= day_start:
             history.by_category[category] += 1
             history.by_publisher[publisher] += 1
@@ -190,6 +196,7 @@ def available(db, at, *, historical=False):
                 config["publisher"],
                 lookback,
                 listed_title,
+                bool(config.get("morning_fallback")),
             )
         )
     return result

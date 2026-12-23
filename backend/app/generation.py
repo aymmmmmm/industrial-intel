@@ -237,32 +237,86 @@ def prepare_run(task) -> Path:
                 "source_hash": task.source_hash,
                 "prompt_hash": task.prompt_hash,
                 "prompt_version": task.prompt_version,
-                "timeout_seconds": settings.deepseek_timeout_seconds
-                if task.provider == "deepseek"
-                else settings.codex_timeout_seconds,
+                "timeout_seconds": settings.provider_timeout(task.provider),
             }
         )
     )
     return run_dir
 
 
-def normalized_pdf_span(text):
-    """Map typographic ligatures and line-wrap hyphens back to the exact original span."""
-    ligatures = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"}
-    out, offsets = [], []
-    i = 0
-    while i < len(text):
-        if text[i] == "-" and i and text[i - 1].isalpha():
-            wrap = re.match(r"-\s*\n\s*(?=[a-z])", text[i:])
-            if wrap:
-                i += wrap.end()
-                continue
-        value = " " if text[i].isspace() else ligatures.get(text[i], text[i])
-        if value != " " or not out or out[-1] != " ":
-            out.extend(value)
-            offsets.extend([i] * len(value))
-        i += 1
-    return "".join(out), offsets
+# 同一符号的 LaTeX 命令和字符写法。只列含义相同的写法，\hat、\bar 等会改变变量含义，不在此列。
+MATH_SYMBOLS = {
+    **dict(
+        zip(
+            "alpha beta gamma delta epsilon zeta eta theta kappa lambda mu nu xi pi rho sigma tau phi chi psi "
+            "omega Gamma Delta Theta Lambda Pi Sigma Phi Psi Omega".split(),
+            "αβγδεζηθκλμνξπρστφχψωΓΔΘΛΠΣΦΨΩ",
+            strict=True,
+        )
+    ),
+    **{"times": "×", "cdot": "·", "pm": "±", "approx": "≈", "sim": "~", "neq": "≠", "infty": "∞"},
+    **{"leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "to": "→", "rightarrow": "→", "in": "∈", "odot": "⊙"},
+    **{name: name for name in ("log", "exp", "max", "min")},
+}
+# 只影响字体或括号大小的命令。
+MATH_STYLES = set(
+    "mathrm mathbf mathbb mathcal mathit mathsf boldsymbol bm text textbf textit rm bf operatorname "
+    "left right".split()
+)
+SAME_CHARACTERS = {
+    **{"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"},
+    **{"“": '"', "”": '"', "‘": "'", "’": "'", "−": "-", "∼": "~", "⋅": "·", "µ": "μ", "ϵ": "ε", "ϕ": "φ"},
+}
+SPAN_TOKEN = re.compile(
+    r"(?P<wrap>(?<=[^\W\d_])-\s*\n\s*(?=[a-z]))|(?P<space>(?:\s|\\[,;:!\s])+)"
+    r"|\\(?P<command>[A-Za-z]+)|(?P<hidden>\\?[{}]|[\u200b\u2060\ufeff])|\\?(?P<char>.)",
+    re.S,
+)
+# 这些符号两侧的空格不影响含义；正负号两侧的空格仍参与比对。
+SPACE_FREE = set("×·±≈~≠≤≥→∈⊙=<>^_()[]/%")
+
+
+def normalized_span(text):
+    """统一排版和公式符号的写法，并返回每个字符在原文中的起止位置。"""
+    out = []  # (字符, 起, 止)
+    pending = None  # 被忽略的字体命令或左括号，并入下一个字符的范围
+    for token in SPAN_TOKEN.finditer(text):
+        start, end = token.span()
+        command, hidden = token["command"], token["hidden"]
+        if token["wrap"]:
+            continue
+        if command in MATH_STYLES or hidden:
+            if hidden and hidden[-1] == "}" and out:
+                out[-1] = (*out[-1][:2], end)
+                # x_{i}2 与 x_{i2} 不同，右括号后保留间隔。
+                if text[end : end + 1].isalnum() and out[-1][0].isalnum():
+                    out.append((" ", end, end))
+            else:
+                pending = start if pending is None else pending
+            continue
+        if token["space"]:
+            if out and out[-1][0] != " " and out[-1][0] not in SPACE_FREE:
+                out.append((" ", start, end))
+            continue
+        value = MATH_SYMBOLS.get(command, "\\" + command) if command else token["char"]
+        value = SAME_CHARACTERS.get(value, value)
+        if value in SPACE_FREE and out and out[-1][0] == " ":
+            out.pop()
+        start, pending = start if pending is None else pending, None
+        out.extend((char, start, end) for char in value)
+    return "".join(char for char, _, _ in out), out
+
+
+def matching_span(needle, text):
+    """返回唯一对应的原文片段；不接受从数字中间截断的对应。"""
+    normalized, positions = normalized_span(text)
+    before = r"(?<![\d.\-])" if needle[0].isdigit() else ""
+    after = r"(?!\.?\d)" if needle[-1].isdigit() else ""
+    found = list(re.finditer(f"{before}(?={re.escape(needle)}{after})", normalized))
+    if len(found) != 1:
+        return None
+    start = found[0].start()
+    return text[positions[start][1] : positions[start + len(needle) - 1][2]]
 
 
 def align_evidence(evidence, blocks):
@@ -287,17 +341,12 @@ def align_evidence(evidence, blocks):
     if len(matches) == 1:
         evidence.block_id, evidence.quote = matches[0]
         return
-    needle, _ = normalized_pdf_span(evidence.quote)
-    needle = needle.strip()
+    needle = normalized_span(evidence.quote)[0].strip()
     if not needle:
         return
-    restored = []
-    for key, candidate in blocks.items():
-        normalized, offsets = normalized_pdf_span(candidate["text"])
-        start = normalized.find(needle)
-        if start >= 0 and normalized.find(needle, start + 1) < 0:
-            span = candidate["text"][offsets[start] : offsets[start + len(needle) - 1] + 1]
-            restored.append((key, span))
+    restored = [
+        (key, span) for key, candidate in blocks.items() if (span := matching_span(needle, candidate["text"]))
+    ]
     if len(restored) == 1:
         evidence.block_id, evidence.quote = restored[0]
         return

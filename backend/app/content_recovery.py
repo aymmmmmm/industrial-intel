@@ -1,6 +1,5 @@
 """Repair checked draft problems through bounded revisions and a fresh source review."""
 
-import json
 from copy import deepcopy
 from datetime import date, time
 from types import SimpleNamespace
@@ -9,11 +8,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from . import content, digests, generation, publication
-from .automatic_publication import citations, enabled_policy
+from .automatic_publication import citations, enabled_policy, result_reason
 from .auxiliary_review import snapshot, validate_result
 from .codex_provider import GenerationFailure
-from .config import settings
 from .diagrams import reference_groups
+from .model_account import in_hold
 from .models import (
     Article,
     ArticleVersion,
@@ -28,62 +27,10 @@ from .models import (
     now,
 )
 from .schemas import ArticleContent
+from .workdays import is_workday
 
-
-def replay_saved_article(db, task_id):
-    """Save a failed task's locally repairable output through normal draft validation."""
-    task = db.scalar(select(GenerationTask).where(GenerationTask.id == task_id).with_for_update())
-    if task and task.status == "succeeded" and (task.validation or {}).get("saved_output_replayed"):
-        return db.get(Article, task.article_id)
-    if not task or task.status != "failed" or task.error_code not in {
-        "invalid_reference", "invalid_schema", "invalid_quote",
-    }:
-        raise GenerationFailure("not_replayable", "此生成任务没有可重验的保存失败记录")
-    member = db.get(Member, task.requested_by)
-    if not member or not member.active or member.role != "admin" or task.attempts < 1:
-        raise GenerationFailure("not_replayable", "原提交人或生成尝试记录无效")
-
-    directory = settings.data_dir / "generations" / task.id / str(task.attempts)
-    try:
-        request = json.loads((directory / "request.json").read_text())
-        source = json.loads((directory / "source.json").read_text())
-        raw = json.loads((directory / "response.json").read_text())
-    except (OSError, ValueError):
-        raise GenerationFailure("artifact_unavailable", "无法读取原生成结果或冻结来源") from None
-    expected = {
-        "task_id": task.id,
-        "attempt": task.attempts,
-        "provider": task.provider,
-        "model": task.model,
-        "source_hash": task.source_hash,
-        "prompt_hash": task.prompt_hash,
-        "prompt_version": task.prompt_version,
-    }
-    if (
-        not isinstance(request, dict)
-        or any(request.get(key) != value for key, value in expected.items())
-        or source != task.source_snapshot
-        or generation.prompt_hash(task.prompt) != task.prompt_hash
-        or not isinstance(raw, dict)
-    ):
-        raise GenerationFailure("artifact_mismatch", "原生成结果与任务冻结信息不一致")
-
-    result, recovery, _ = generation.validate_for_save(raw, task.source_snapshot)
-    original = {item["key"]: (item["block_id"], item["quote"]) for item in raw["evidence"]}
-    restored_quote = task.error_code == "invalid_quote" and any(
-        (item.block_id, item.quote) != original[item.key] for item in result.evidence
-    )
-    if not recovery and not restored_quote:
-        raise GenerationFailure("not_replayable", "原输出未触发可验证的本地修复")
-    prior_error = task.error_code
-    article = generation.save_draft(db, task, raw, member)
-    task.validation = {**task.validation, "saved_output_replayed": True}
-    task.status, task.error_code, task.error, task.finished_at = "succeeded", None, None, now()
-    content.audit(
-        db, member, "generation.saved_output_replayed", task.id,
-        {"attempt": task.attempts, "prior_error": prior_error, "article_id": article.id},
-    )
-    return article
+# 与默认的每日写稿名额相同，避免当天的草稿轮不到修订。
+DAILY_REPAIRS = 6
 
 
 def literal_claim(value, claim):
@@ -242,7 +189,7 @@ def recover_articles(db):
         )
         db.flush()
     used = sum(entry.created_at >= day_start for entry in repairs)
-    if local.weekday() >= 5 or used >= 3:
+    if not is_workday(local.date()) or used >= DAILY_REPAIRS or in_hold(db, now()):
         for entry in repairs:
             task = db.get(GenerationTask, entry.details["task_id"])
             if task and task.status == "queued":
@@ -287,8 +234,8 @@ def recover_articles(db):
             )
         )
         inputs = repair_inputs(db, article, version, check)
-        if not inputs:
-            continue
+        if not inputs or not result_reason(db, check, inputs[1], article=article):
+            continue  # 无法修订，或已经可以发布。
         age = (local.date() - date.fromisoformat(version.content["source_date"])).days
         candidates.append((article, version, check, age, inputs))
     candidates.sort(
@@ -301,7 +248,7 @@ def recover_articles(db):
         )
     )
     for article, version, check, _, inputs in candidates:
-        if used >= 3:
+        if used >= DAILY_REPAIRS:
             break
         # 07:00 前首个名额可以处理积压，其余留给当天新建且审核为直接相关的草稿。
         # 07:00 起全量开放，给 08:00 自动发布前的修订和复核留出时间。

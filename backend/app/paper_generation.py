@@ -253,8 +253,7 @@ def run_pipeline(task, run_dir: Path, provider):
                     call_dir,
                     task.model,
                     task.reasoning_effort,
-                    min(settings.deepseek_timeout_seconds, remaining),
-                    settings.deepseek_api_key_file,
+                    min(settings.provider_timeout(task.provider), remaining),
                     budget,
                 )
                 return raw
@@ -394,7 +393,7 @@ def run_pipeline(task, run_dir: Path, provider):
         (run_dir / "execution.json").write_text(
             generation.serialize(
                 {
-                    "provider": getattr(task, "provider", "deepseek"),
+                    "provider": task.provider,
                     "model": task.model,
                     "reasoning_effort": task.reasoning_effort,
                     "outcome": outcome,

@@ -24,6 +24,7 @@ from .models import (
     ImportTask,
     Member,
 )
+from .workdays import is_workday
 
 ACTION = "collection.morning_supply"
 KEYWORD_SKIP_REASON = "未匹配此栏目的采集关键词"
@@ -62,7 +63,7 @@ def _window(at, schedule):
     day = at.date()
     config = digests.ScheduleConfig.model_validate(schedule.config) if schedule else digests.ScheduleConfig()
     cutoff = digests.cutoff(day, "daily", config)
-    if day.weekday() >= 5 or not cutoff - timedelta(minutes=105) <= at < cutoff - timedelta(minutes=75):
+    if not is_workday(day) or not cutoff - timedelta(minutes=105) <= at < cutoff - timedelta(minutes=75):
         return None
     previous = day - timedelta(days=1)
     while not digests.eligible_day(previous, "daily", config):

@@ -171,7 +171,7 @@ export function ImportsPanel({
                 ) : (
                   ["failed", "queued"].includes(t.status) && (
                     <button
-                      disabled={busy || t.attempts >= 3}
+                      disabled={busy || t.attempts >= 5}
                       onClick={() =>
                         run(async () => {
                           await post(`/admin/imports/${t.id}/retry`, {});

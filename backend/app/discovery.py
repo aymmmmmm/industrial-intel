@@ -22,6 +22,7 @@ from .paper_source import paper_identity
 from .worker import celery, dispatch
 
 router = APIRouter(prefix="/api/admin/discovery")
+EXPIRE_DAYS = 30
 
 
 class SearchInput(StrictModel):
@@ -406,6 +407,26 @@ def run(search_id):
             db.commit()
 
 
+def close_expired(db, at, limit=200):
+    """关闭超过 30 天仍未核实的线索。原文超过 30 天后已不能自动发布，继续保留只会淹没新线索。"""
+    expired = db.execute(
+        select(DiscoveryCandidate, Member)
+        .join(DiscoverySearch, DiscoverySearch.id == DiscoveryCandidate.search_id)
+        .join(Member, Member.id == DiscoverySearch.requested_by)
+        .where(
+            DiscoveryCandidate.status == "pending",
+            DiscoveryCandidate.created_at < at - timedelta(days=EXPIRE_DAYS),
+        )
+        .limit(limit)
+        .with_for_update(skip_locked=True, of=DiscoveryCandidate)
+    ).all()
+    for candidate, member in expired:
+        candidate.status = "dismissed"
+        note = f"超过 {EXPIRE_DAYS} 天未核实，系统自动关闭"
+        audit(db, member, "discovery.review", candidate.id, {"action": "expire", "note": note})
+    return len(expired)
+
+
 @celery.task(name="industrial_intel.discovery_tick")
 def tick():
     with SessionLocal() as db:
@@ -416,6 +437,7 @@ def tick():
             )
         ):
             s.status, s.error = "failed", "搜索执行中断，稍后重新检查"
+        close_expired(db, now())
         db.commit()
         ids = list(
             db.scalars(

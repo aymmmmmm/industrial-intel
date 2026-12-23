@@ -12,6 +12,7 @@ from sqlalchemy import select  # noqa: E402
 from app import digests  # noqa: E402
 from app.db import SessionLocal  # noqa: E402
 from app.models import Article, AuditEntry, DigestIssue, DigestSchedule, DigestTask, now  # noqa: E402
+from app.workdays import is_workday  # noqa: E402
 
 
 def report(db, day):
@@ -36,7 +37,7 @@ def report(db, day):
     if now() < cutoff:
         result["reason"] = "尚未到日报截止时间，不能判断定时执行结果"
         return result
-    if day.weekday() >= 5 and not config.daily_weekends:
+    if not is_workday(day) and not config.daily_weekends:
         result["reason"] = "本日不安排工作日日报"
         return result
     articles = list(

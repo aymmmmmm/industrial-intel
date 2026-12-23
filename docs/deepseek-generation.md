@@ -6,9 +6,13 @@
 
 `.env` 中设置 `INTEL_GENERATION_PROVIDER=deepseek`，其余配置见 `.env.example`。密钥从 `INTEL_DEEPSEEK_API_KEY_FILE` 指向的权限为 600 的文件读取，不把密钥写入环境示例、请求记录或业务备份。当前密钥文件是 `data/credentials/deepseek-api.key`。
 
-固定调用官方 `https://api.deepseek.com/chat/completions`，使用 JSON 输出模式，把现有输出结构和编辑要求发送给模型。没有工具调用、自动提供方回退或自动模型重试。默认最多 16384 个输出词元，网络读取等待不超过 60 秒，整个响应另受 600 秒时间检查和大小限制约束。
+固定调用官方 `https://api.deepseek.com/chat/completions`，使用 JSON 输出模式，把现有输出结构和编辑要求发送给模型。没有工具调用，也不自动切换到其他模型服务。默认最多 16384 个输出词元，网络读取等待不超过 60 秒，整个响应另受 600 秒时间检查和大小限制约束。
 
-文章与汇总共用 `worker.run_generation`。任务新增 `provider` 字段，迁移为 `c48f20261104`，旧记录默认 `codex`。后台概览及生成记录显示实际提供方、模型和推理强度。
+文章、汇总、审核和主题建议都通过 `model_provider.run_model` 调用模型。任务新增 `provider` 字段，迁移为 `c48f20261104`，旧记录默认 `codex`。后台概览及生成记录显示实际提供方、模型和推理强度。
+
+## 改用内网模型
+
+设置 `INTEL_GENERATION_PROVIDER=internal`，并在 `.env` 填写 `INTEL_INTERNAL_MODEL_URL`（完整的 chat/completions 地址）和 `INTEL_INTERNAL_MODEL`。该服务须兼容 OpenAI 接口并支持 JSON Schema 约束，不使用密钥。推理强度由 `INTEL_INTERNAL_REASONING_EFFORT` 设置，默认 `low`。地址只写在 `.env` 中。切换只影响新建任务，已有任务继续使用原来的模型服务。
 
 ## 校验与审核
 

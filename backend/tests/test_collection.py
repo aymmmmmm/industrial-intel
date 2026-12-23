@@ -171,7 +171,7 @@ def test_pipeline_real_state_transitions_and_idempotency(pipeline, monkeypatch):
             "output_tokens": 20,
         }
 
-    monkeypatch.setattr(worker, "run_codex", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", provider)
     with sessions() as db:
         task = db.scalar(select(GenerationTask))
         tid = task.id
@@ -257,7 +257,7 @@ def test_morning_fallback_checks_original_and_labels_draft(
         body["insight"]["blocks"][0]["evidence_ids"] = ["e1"]
         return {"content": body, "evidence": evidence, "warnings": []}, None
 
-    monkeypatch.setattr(worker, "run_codex", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", provider)
     worker.generate_article.run(task.id)
     with sessions() as db:
         article_id = db.get(GenerationTask, task.id).article_id
@@ -469,7 +469,7 @@ def test_paused_source_does_not_call_model(pipeline, monkeypatch):
     import_items(pipeline, monkeypatch)
     cw.reconcile()
     client.post(f"/api/admin/collection/plans/{plan_id}/enabled", json={"enabled": False})
-    monkeypatch.setattr(worker, "run_codex", lambda *a: pytest.fail("paused model call"))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *a: pytest.fail("paused model call"))
     with sessions() as db:
         tid = db.scalar(select(GenerationTask.id))
     worker.generate_article.run(tid)

@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .config import settings
 from .db import SessionLocal
-from .extraction import ImportFailure, canonical_url, download, parse_document
+from .extraction import ImportFailure, TransientImportFailure, canonical_url, download, parse_document
 from .models import (
     AuditEntry,
     Document,
@@ -27,8 +27,8 @@ from .models import (
 )
 from .paper_source import arxiv_id, resolve_paper
 from . import generation
-from .codex_provider import GenerationFailure, run_codex
-from .deepseek_provider import run_deepseek
+from .codex_provider import GenerationFailure
+from .model_provider import run_model
 
 logger = logging.getLogger(__name__)
 celery = Celery(
@@ -43,6 +43,7 @@ celery = Celery(
         "app.topic_discovery",
         "app.publication",
         "app.auxiliary_review",
+        "app.source_updates",
     ],
 )
 celery.conf.update(
@@ -53,6 +54,7 @@ celery.conf.update(
         "article-figures": {
             "task": "industrial_intel.article_figures_tick", "schedule": 300.0, "options": {"expires": 290}
         },
+        "source-updates": {"task": "industrial_intel.source_update_tick", "schedule": 1800.0},
         "source-discovery": {"task": "industrial_intel.discovery_tick", "schedule": 300.0},
         "fixed-source-checks": {"task": "industrial_intel.collection_tick", "schedule": 60.0},
         "digest-periods": {"task": "industrial_intel.digest_tick", "schedule": 60.0},
@@ -72,6 +74,11 @@ celery.conf.update(
     task_reject_on_worker_lost=True,
     broker_connection_retry_on_startup=True,
 )
+
+
+# 采集原文临时读取失败后的等待时间，键为已经读取的次数。
+IMPORT_RETRY_DELAYS = {1: timedelta(minutes=10), 2: timedelta(hours=1)}
+MAX_IMPORT_ATTEMPTS = 5
 
 
 def dispatch(task_id: str) -> bool:
@@ -148,6 +155,9 @@ def import_document(task_id: str):
         )
         if not task:
             return
+        delay = IMPORT_RETRY_DELAYS.get(task.attempts)
+        if delay and task.finished_at and now() < task.finished_at + delay:
+            return
         item = morning_import_item(db, task)
         if item and (hold := morning_fallback_hold(item.config, now())) and not explicit_retry(
             db, task, "import.retry"
@@ -158,7 +168,13 @@ def import_document(task_id: str):
         claimed = db.execute(
             update(ImportTask)
             .where(ImportTask.id == task_id, ImportTask.status == "queued")
-            .values(status="processing", started_at=now(), error=None, attempts=ImportTask.attempts + 1)
+            .values(
+                status="processing",
+                started_at=now(),
+                finished_at=None,
+                error=None,
+                attempts=ImportTask.attempts + 1,
+            )
         )
         db.commit()
         if claimed.rowcount != 1:
@@ -194,6 +210,12 @@ def import_document(task_id: str):
         with SessionLocal() as db:
             task = db.get(ImportTask, task_id)
             task.status, task.error, task.finished_at = "failed", reason, now()
+            delay = IMPORT_RETRY_DELAYS.get(task.attempts)
+            collected = select(CollectionItem.id).where(CollectionItem.import_id == task_id).limit(1)
+            if delay and isinstance(exc, TransientImportFailure) and db.scalar(collected):
+                # 任务留在队列中，采集检查会定时提交，到时间后才重新读取。
+                minutes = int(delay.total_seconds() // 60)
+                task.status, task.error = "queued", f"{reason}；{minutes} 分钟后自动重试"
             db.commit()
 
 
@@ -220,23 +242,15 @@ def dispatch_generation(task_id: str) -> bool:
 
 
 def run_generation(task, run_dir):
-    if task.provider == "deepseek":
-        from .paper_generation import run_pipeline
+    sections = task.source_snapshot.get("processing", {}).get("mode") == "sections"
+    if task.provider == "codex" and not sections:
+        return run_model(run_dir, task.provider, task.model, task.reasoning_effort)
+    from .paper_generation import run_pipeline
 
-        return run_pipeline(task, run_dir, run_deepseek)
-    if task.provider == "codex":
-        if task.source_snapshot.get("processing", {}).get("mode") == "sections":
-            from .paper_generation import run_pipeline
+    def call(directory, model, effort, timeout, max_tokens):
+        return run_model(directory, task.provider, model, effort, timeout=timeout, max_tokens=max_tokens)
 
-            def invoke_codex(directory, model, effort, timeout, *_):
-                (directory / "workspace").mkdir(exist_ok=True)
-                return run_codex(settings.codex_binary, directory, model, effort, timeout)
-
-            return run_pipeline(task, run_dir, invoke_codex)
-        return run_codex(
-            settings.codex_binary, run_dir, task.model, task.reasoning_effort, settings.codex_timeout_seconds
-        )
-    raise GenerationFailure("unknown_provider", "生成任务的模型服务未配置，未调用模型")
+    return run_pipeline(task, run_dir, call)
 
 
 @celery.task(
@@ -248,6 +262,7 @@ def run_generation(task, run_dir):
 )
 def generate_article(task_id: str):
     from .collection import morning_fallback_hold
+    from .model_account import automatic_task_waits
 
     # A host-wide application lock also covers accidental duplicate worker processes.
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -263,7 +278,7 @@ def generate_article(task_id: str):
                 .where(GenerationTask.id == task_id, GenerationTask.status == "queued")
                 .with_for_update()
             )
-            if not task:
+            if not task or automatic_task_waits(db, task, now()):
                 return
             if task.source_snapshot.get("morning_fallback") and task.source_snapshot.get(
                 "morning_fallback_automatic", task.request_key.startswith("collection-generate:")

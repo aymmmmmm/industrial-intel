@@ -194,9 +194,9 @@ def retry_item(item_id: str, member: Member = Depends(require_admin), db: Sessio
     elif item.import_id:
         task = db.get(ImportTask, item.import_id)
         if task.status == "failed":
-            if task.attempts >= 3:
-                raise HTTPException(409, "原文已达到三次读取上限")
-            task.status, task.error = "queued", None
+            if task.attempts >= worker.MAX_IMPORT_ATTEMPTS:
+                raise HTTPException(409, "原文已达到五次读取上限")
+            task.status, task.error, task.finished_at = "queued", None, None
             if item.config.get("morning_fallback"):
                 audit(db, member, "import.retry", task.id)
         item.status = "importing"
@@ -311,8 +311,7 @@ def batch_generate(data: BatchInput, member: Member = Depends(require_admin), db
                         task.status, task.error, task.error_code = "queued", None, None
                         task.started_at, task.finished_at, task.requested_by = None, None, member.id
                     if task.status == "queued":
-                        if task.source_snapshot.get("morning_fallback"):
-                            audit(db, member, "generation.retry", task.id)
+                        audit(db, member, "generation.retry", task.id)
                         dispatch.add(task.id)
                     item.status, item.reason = ("draft" if task.status == "succeeded" else "generating"), None
                 else:
@@ -330,6 +329,8 @@ def batch_generate(data: BatchInput, member: Member = Depends(require_admin), db
                         raise GenerationFailure("review_required", "请先核对待复核原因")
                     item.status, item.reason = "ready", None
                     _, tasks = collection.advance_item(db, item, plan, member, manual=True)
+                    for task_id in tasks:
+                        audit(db, member, "generation.manual_start", task_id)
                     dispatch.update(tasks)
                 item.updated_at = now()
                 results.append(

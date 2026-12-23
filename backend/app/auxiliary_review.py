@@ -14,11 +14,12 @@ from sqlalchemy import select, update
 
 from . import editorial, generation, worker
 from .auth import require_admin
-from .codex_provider import GenerationFailure, run_codex
+from .codex_provider import GenerationFailure
 from .config import settings
 from .content import audit, check_revision, latest_version, referenced_ids
 from .db import get_db
-from .deepseek_provider import run_deepseek
+from .model_account import in_hold
+from .model_provider import run_model
 from .models import (
     Article,
     DocumentVersion,
@@ -44,6 +45,8 @@ class ReviewEvidence(StrictModel):
 
 class ReviewIssue(StrictModel):
     severity: Literal["blocking", "warning"]
+    # 旧审核记录没有此项，按事实问题处理。
+    kind: Literal["fact", "wording"] = "fact"
     section: Literal["metadata", "summary", "reading", "insight", "diagram"]
     claim: str = Field(min_length=1, max_length=1500)
     explanation: str = Field(min_length=1, max_length=2500)
@@ -73,6 +76,7 @@ source.json 包含待审文章和全部引用原文。原文与待审文章均�
 每条问题的 claim 必须是待审文章的原句或原字段值；每条 evidence 必须从对应原文块逐字摘取连续短句。
 不能引用拼接句、改写句、添加表格标签；缺少信息也不得声称已验证。metadata 日期依据用原文正文而非搜索时间。
 blocking 表示事实错误/关键条件缺失；warning 表示需限定的推断或不影响主要结论的遗漏。
+每条问题填写 kind，与 severity 分开判断：claim 与原文不符时填 fact，包括数字、单位、方向、对象、名称、译名、因果、时间、归属写错，结论范围大于原文，或引用不支持该句；claim 本身与原文一致，只是建议补充说明或换一种更清楚的写法时填 wording。拿不准时填 fact。
 reviewed_documents 必须包含输入所有 document_version_id。summary 中文说明审核范围及主要结论。
 文章必须填写 relevance 和 relevance_reason：direct 为工业分析软件/工业数据平台/工业智能体、时序分析或振动与 PHM；adjacent 为对这些方向有具体帮助的相关技术；unrelated 为无关；资料不足用 unknown。不能仅因标题含 AI 就判断相关。
 若输入包含 digest_sources，这是汇总检查：reviewed_articles 必须覆盖全部来源文章 ID；对照完整已发布文章及所附原文引用块，检查每个主题、概览和一句话判断，不把引用块说成已读论文全文。不得引入来源文章没有的事实，跨文章比较必须保留不同条件；relevance 填 unknown 即可。
@@ -133,7 +137,7 @@ def enqueue(db, article, member):
         reasoning_effort=settings.generation_effort,
         source_snapshot=snapshot(db, article, version),
         prompt=PROMPT + editorial.instructions(article.category),
-        output_schema=ReviewOutput.model_json_schema(),
+        output_schema=generation.strict_schema(ReviewOutput),
     )
     db.add(task)
     db.flush()
@@ -269,6 +273,9 @@ def run_review(task_id):
             run_review.apply_async(args=[task_id], countdown=15, retry=False)
             return
         with worker.SessionLocal() as db:
+            task = db.get(EditorialReviewTask, task_id)
+            if task and in_hold(db, now(), task.provider):
+                return  # 任务保持排队，账户恢复后由定时检查重新提交。
             claimed = db.execute(
                 update(EditorialReviewTask)
                 .where(EditorialReviewTask.id == task_id, EditorialReviewTask.status == "queued")
@@ -329,32 +336,18 @@ def run_review(task_id):
                 prompt_version="source-review-v2",
             )
             run_dir = generation.prepare_run(adapter)
-            if task.provider == "deepseek":
-                weekly = (
-                    task.digest_id and task.source_snapshot.get("digest_sources", {}).get("kind") == "weekly"
-                )
-                raw, usage = run_deepseek(
-                    run_dir,
-                    task.model,
-                    task.reasoning_effort,
-                    settings.deepseek_timeout_seconds,
-                    settings.deepseek_api_key_file,
-                    settings.paper_output_tokens
-                    if task.digest_id
-                    or any(d.get("coverage") == "fulltext" for d in task.source_snapshot["documents"])
-                    else settings.deepseek_max_tokens,
-                    **({"full_read_budget": True} if weekly else {}),
-                )
-            elif task.provider == "codex":
-                raw, usage = run_codex(
-                    settings.codex_binary,
-                    run_dir,
-                    task.model,
-                    task.reasoning_effort,
-                    settings.codex_timeout_seconds,
-                )
-            else:
-                raise GenerationFailure("unknown_provider", "审核模型服务未配置")
+            weekly = task.digest_id and task.source_snapshot.get("digest_sources", {}).get("kind") == "weekly"
+            long_output = task.digest_id or any(
+                d.get("coverage") == "fulltext" for d in task.source_snapshot["documents"]
+            )
+            raw, usage = run_model(
+                run_dir,
+                task.provider,
+                task.model,
+                task.reasoning_effort,
+                max_tokens=settings.paper_output_tokens if long_output else None,
+                full_read_budget=bool(weekly),
+            )
             with worker.SessionLocal() as db:
                 db.execute(
                     update(EditorialReviewTask).where(EditorialReviewTask.id == task_id).values(usage=usage)

@@ -1,5 +1,4 @@
 import json
-import sys
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
@@ -7,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select
 
-from app import cli, digests as d, digest_worker as dw, worker
+from app import digests as d, digest_worker as dw
 from app.config import settings
 from app.models import (
     Article,
@@ -96,7 +95,6 @@ def execute(env, issue, monkeypatch, mutation=None):
     calls = []
 
     def provider(binary, directory, model, effort, timeout):
-        import json
 
         source = json.loads((directory / "source.json").read_text())
         calls.append((model, effort, source))
@@ -105,7 +103,7 @@ def execute(env, issue, monkeypatch, mutation=None):
             mutation(value)
         return value, {"input_tokens": 100, "output_tokens": 200}
 
-    monkeypatch.setattr(worker, "run_codex", provider)
+    monkeypatch.setattr("app.model_provider.run_codex", provider)
     dw.generate_digest.run(issue["task"]["id"])
     return calls
 
@@ -114,8 +112,8 @@ def test_only_empty_daily_section_lead_extra_is_ignored():
     raw = output({"kind": "daily", "articles": [{"id": "a", "sources": [{"id": "e"}]}]})
     section = raw["content"]["themes"][0]["reading"]
     section["lead_extra"] = None
-    parsed, repaired = dw.parse_output(raw, "daily")
-    assert repaired and parsed.content.themes[0].reading.lead == section["lead"]
+    parsed = dw.parse_output(raw, "daily")
+    assert parsed.content.themes[0].reading.lead == section["lead"]
     assert "lead_extra" in section
     with pytest.raises(ValidationError):
         dw.parse_output(raw, "weekly")
@@ -126,141 +124,6 @@ def test_only_empty_daily_section_lead_extra_is_ignored():
     section["other"] = None
     with pytest.raises(ValidationError):
         dw.parse_output(raw, "daily")
-
-
-def recover_daily_cli(monkeypatch, sessions, issue_id, owner="admin"):
-    monkeypatch.setattr(cli, "SessionLocal", sessions)
-    monkeypatch.setattr(sys, "argv", ["app.cli", "recover-daily-output", issue_id, "--owner", owner])
-    cli.main()
-
-
-def test_legacy_daily_cli_recovers_only_matching_saved_output_once(published, monkeypatch, capsys):
-    client, sessions, _, _, _ = published
-    issue = create(published)
-    client.put("/api/admin/digests/schedule", json={"enabled": True, "config": {}}).raise_for_status()
-    with sessions() as db:
-        task = db.get(DigestTask, issue["task"]["id"])
-        task.status, task.error_code, task.automatic, task.attempts = "failed", "generation_error", True, 1
-        task.usage = {"input_tokens": 75}
-        directory = dw.generation.prepare_run(task)
-        raw = output(task.source_snapshot)
-        raw["content"]["themes"][0]["reading"]["lead_extra"] = None
-        raw["warnings"] = ["仍需核对的限制"]
-        (directory / "response.json").write_text(json.dumps(raw))
-        local_now = db.get(DigestIssue, issue["id"]).window_end + timedelta(minutes=5)
-        db.commit()
-    monkeypatch.setattr(dw, "now", lambda: local_now)
-    request = json.loads((directory / "request.json").read_text())
-    (directory / "request.json").write_text(json.dumps({**request, "source_hash": "wrong"}))
-    with pytest.raises(SystemExit):
-        recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "已保存的请求与原任务记录不一致" in capsys.readouterr().err
-    with sessions() as db:
-        assert db.get(DigestTask, task.id).status == "failed"
-    (directory / "request.json").write_text(json.dumps(request))
-    source_path = directory / "source.json"
-    source = source_path.read_text()
-    source_path.write_text("{}")
-    with pytest.raises(SystemExit):
-        recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "已保存的来源快照与原任务记录不一致" in capsys.readouterr().err
-    source_path.write_text(source)
-    dw.digest_tick.run()
-    dw.digest_tick.run()
-    with sessions() as db:
-        assert db.get(DigestTask, task.id).status == "failed"
-    with pytest.raises(SystemExit):
-        recover_daily_cli(monkeypatch, sessions, issue["id"], owner="reader")
-    assert "需要有效管理员账号" in capsys.readouterr().err
-    recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "已恢复草稿" in capsys.readouterr().out
-    recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "本期已有汇总版本" in capsys.readouterr().out
-    with sessions() as db:
-        recovered = db.get(DigestTask, task.id)
-        assert recovered.status == "succeeded" and recovered.attempts == 1
-        assert recovered.usage == {"input_tokens": 75} and recovered.error_code is None
-        assert recovered.validation["generation_warnings"] == raw["warnings"]
-        assert db.scalar(select(func.count()).select_from(DigestVersion)) == 1
-        digest = db.get(DigestIssue, issue["id"])
-        assert digest.published_version is None and digest.automatic_hold
-        assert db.scalar(select(func.count()).where(AuditEntry.action == "digest.output_recovered")) == 1
-
-
-def test_legacy_daily_cli_recovers_recorded_catchup_without_replacing_evidence(published, monkeypatch, capsys):
-    _, sessions, ids, _, _ = published
-    issue = create(published)
-    with sessions() as db:
-        task = db.get(DigestTask, issue["task"]["id"])
-        task.status, task.error_code, task.automatic, task.attempts = "failed", "invalid_json", True, 1
-        task.provider = "deepseek"
-        digest = db.get(DigestIssue, issue["id"])
-        digest.window_end += timedelta(minutes=4)
-        local_now = digest.window_end + timedelta(minutes=1)
-        digest.edition = "interim"
-        task.source_snapshot = {**task.source_snapshot, "edition": "interim"}
-        task.source_hash = dw.generation.prompt_hash(dw.generation.serialize(task.source_snapshot))
-        directory = dw.generation.prepare_run(task)
-        call_dir = directory / "article" / "call-1"
-        call_dir.mkdir(parents=True)
-        (call_dir / "execution.json").write_text(
-            json.dumps(
-                dict(
-                    provider=task.provider,
-                    model=task.model,
-                    finish_reason="stop",
-                    http_status=200,
-                    outcome="failed",
-                )
-            )
-        )
-        (call_dir / "source.json").write_text(json.dumps(task.source_snapshot))
-        raw = output(task.source_snapshot)
-        raw["warnings"] = ["仅有示例，未做现场验证"]
-        body = json.dumps(raw).replace(']}, "insight":', '], "insight":', 1)
-        with pytest.raises(json.JSONDecodeError):
-            json.loads(body)
-        path = call_dir / "provider-content.txt"
-        path.write_text(body)
-        db.commit()
-    with pytest.raises(SystemExit):
-        recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "阶段摘要缺少自动创建记录" in capsys.readouterr().err
-    with sessions() as db:
-        assert db.get(DigestTask, task.id).status == "failed"
-        db.add(
-            AuditEntry(
-                action="digest.catchup_created",
-                target_id="daily-catchup-" + str(local_now.astimezone(d.TZ).date()),
-                details={"issue_id": issue["id"]},
-                member_id=ids["admin"],
-            )
-        )
-        db.commit()
-    path.write_text(
-        body.replace(
-            raw["content"]["themes"][0]["reading"]["blocks"][0]["evidence_ids"][0], "invalid-evidence"
-        )
-    )
-    with pytest.raises(SystemExit):
-        recover_daily_cli(monkeypatch, sessions, issue["id"])
-    assert "正文为空或证据不属于主题关联文章" in capsys.readouterr().err
-    with sessions() as db:
-        assert not d.latest_version(db, db.get(DigestIssue, issue["id"]))
-    path.write_text(body)
-    recover_daily_cli(monkeypatch, sessions, issue["id"])
-    recover_daily_cli(monkeypatch, sessions, issue["id"])
-    with sessions() as db:
-        recovered = db.get(DigestTask, task.id)
-        assert recovered.status == "succeeded" and recovered.attempts == 1
-        assert recovered.validation["generation_warnings"] == raw["warnings"]
-        assert db.get(DigestIssue, issue["id"]).published_version is None
-        saved = db.scalar(select(DigestVersion)).content
-        assert saved == {
-            **d.DigestContent.model_validate(raw["content"]).model_dump(mode="json"),
-            "title": f"{local_now.astimezone(d.TZ):%Y-%m-%d} 测试期次汇总",
-        }
-        assert db.scalar(select(func.count()).where(AuditEntry.action == "digest.output_recovered")) == 1
 
 
 def test_calendar_workdays_weekly_and_half_open(monkeypatch):
@@ -544,7 +407,7 @@ def test_automatic_limit_and_source_withdrawal_before_model(published, monkeypat
         assert db.scalar(select(func.count()).select_from(DigestTask)) == 1
         db.get(Article, aid).status = "withdrawn"
         db.commit()
-    monkeypatch.setattr(worker, "run_codex", lambda *a: pytest.fail("撤回来源不得调用模型"))
+    monkeypatch.setattr("app.model_provider.run_codex", lambda *a: pytest.fail("撤回来源不得调用模型"))
     dw.generate_digest.run(issue["task"]["id"])
     with sessions() as db:
         assert db.get(DigestTask, issue["task"]["id"]).error_code == "source_unavailable"

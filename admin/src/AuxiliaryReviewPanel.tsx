@@ -3,6 +3,7 @@ import { api, post } from "./api";
 import type { Article, SourceDocument } from "./types";
 type Finding = {
   severity: string;
+  kind?: "fact" | "wording";
   section: string;
   claim: string;
   explanation: string;
@@ -126,6 +127,7 @@ export function AuxiliaryReviewPanel({
                 <div className="card" key={index}>
                   <h4>
                     {issue.severity === "blocking" ? "需修改" : "需核对"} ·{" "}
+                    {issue.kind === "wording" ? "表述" : "事实"} ·{" "}
                     {
                       (
                         {

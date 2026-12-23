@@ -191,7 +191,7 @@ def pass_digest(sessions, cid, monkeypatch, generation_warnings=()):
             assert "正文已准确交代" in (directory / "prompt.txt").read_text()
         return clean_result(source), {"input_tokens": 100}
 
-    monkeypatch.setattr(aux, "run_codex", model)
+    monkeypatch.setattr("app.model_provider.run_codex", model)
     aux.run_review.run(cid)
     with sessions() as db:
         assert db.get(EditorialReviewTask, cid).status == "succeeded"
@@ -258,7 +258,7 @@ def test_retry_failed_digest_review_uses_same_frozen_task_once(published, monkey
         raise aux.GenerationFailure("timeout", "测试模型超时")
 
     queued = []
-    monkeypatch.setattr(aux, "run_codex", timeout)
+    monkeypatch.setattr("app.model_provider.run_codex", timeout)
     monkeypatch.setattr(aux, "dispatch", lambda task_id: queued.append(task_id))
     aux.run_review.run(cid)
     with sessions() as db:
@@ -554,7 +554,7 @@ def test_daily_generation_warning_confirmed_by_independent_review_stays_draft(pu
         ]
         return result, {}
 
-    monkeypatch.setattr(aux, "run_codex", model)
+    monkeypatch.setattr("app.model_provider.run_codex", model)
     aux.run_review.run(cid)
     with sessions() as db:
         assert db.get(EditorialReviewTask, cid).status == "succeeded"
@@ -684,7 +684,7 @@ def test_digest_review_provider_budgets(published, monkeypatch, kind):
         source = json.loads((directory / "source.json").read_text())
         return clean_result(source), {"input_tokens": 42000}
 
-    monkeypatch.setattr(aux, "run_deepseek", model)
+    monkeypatch.setattr("app.model_provider.run_deepseek", model)
     aux.run_review.run(cid)
     with sessions() as db:
         assert db.get(EditorialReviewTask, cid).status == "succeeded"

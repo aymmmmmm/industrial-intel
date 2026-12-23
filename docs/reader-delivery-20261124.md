@@ -28,4 +28,4 @@
 
 首次检查为北京时间 11 月 25 日 08:45，最后一次为 12 月 8 日 20:05。每个工作日 08:45 读取「今日」使用的公网列表和详情，并核对相同版本的自动发布记录；20:05 记录补刊、重复事件、到期原文、实际用量及当天首次预约时新旧选题规则的同池对照。空期、无法访问、未采样和已发布但未出现在「今日」分别记录。
 
-在项目根目录执行 `backend/.venv/bin/python scripts/observe_reader_delivery.py --summary` 查看已到期的取样。每次取样及累计结果存入 `data/operations/reader-delivery-20261124/`。在相同输入上判断内容是否更值得阅读，可使用 `artifacts/reader-delivery-20261124/daily-blind-samples.md` 的三组材料，评完再打开同目录的独立答案。正式十日结果和读者判断在部署当天均待观察。
+观察已于 12 月 8 日结束，取样程序已移除。每次取样及累计结果存入 `data/operations/reader-delivery-20261124/`。在相同输入上判断内容是否更值得阅读，可使用 `artifacts/reader-delivery-20261124/daily-blind-samples.md` 的三组材料，评完再打开同目录的独立答案。
