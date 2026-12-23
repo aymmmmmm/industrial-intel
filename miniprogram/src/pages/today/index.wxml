@@ -1,78 +1,14 @@
-<view class="head"
-  ><view class="h1">{{today}}</view
-  ><view wx:if="{{mode === 'latest' && overview}}" class="sub"
-    >{{overview.total}} 篇已发布<text wx:if="{{signedIn}}"> · {{overview.unread}} 篇未读</text></view
-  ></view
->
-<view class="tabs">
-  <button class="tab {{mode === 'daily' ? 'active' : ''}}"
-    data-id="daily" bindtap="changeMode">今日摘要</button>
-  <button class="tab {{mode === 'latest' ? 'active' : ''}}"
-    data-id="latest" bindtap="changeMode">全部文章</button>
+<view class="page">
+  <view class="title">{{title}}</view>
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent}}">
+    <view class="note">{{todayCount ? '今天 ' + todayCount + ' 篇' : '今天还没有新文章'}}</view>
+    <digest-reminder next-at="{{nextAt}}" />
+    <block wx:for="{{groups}}" wx:key="day">
+      <view wx:if="{{item.label}}" class="day">{{item.label}}</view>
+      <weekly-item wx:for="{{item.weeklies}}" wx:for-item="report" wx:key="id" report="{{report}}" />
+      <article-item wx:for="{{item.items}}" wx:for-item="article" wx:key="id" article="{{article}}" />
+    </block>
+    <button wx:if="{{items.length < total}}" class="more" bindtap="loadMore">{{pageLoading ? '正在加载…' : '更早的文章'}}</button>
+  </block>
 </view>
-<page-state wx:if="{{mode === 'latest' && overviewError && !authRequired}}"
-  error="{{'文章统计：' + overviewError}}" has-content="{{!!overview}}" bindretry="retry" />
-<page-state
-  loading="{{mode === 'latest' ? loading : dailyLoading}}"
-  has-content="{{mode === 'latest' ? hasContent : dailyReady}}"
-  error="{{authRequired || mode === 'latest' ? error : dailyError}}"
-  auth-required="{{authRequired}}"
-  bindretry="retry"
-/>
-<block wx:if="{{!authRequired && (mode === 'latest' ? hasContent : dailyReady)}}"
-  ><view wx:if="{{mode === 'daily'}}" class="stack"
-    ><button
-      wx:if="{{daily}}"
-      class="panel"
-      style="width: 100%"
-      data-id="{{daily.id}}"
-      bindtap="openReport"
-    >
-      <view class="meta">{{daily.period}}</view
-      ><view class="h2">{{daily.title}}</view><view>{{daily.lead}}</view
-      ><view class="meta"
-        >{{daily.theme_count}} 条解读 · {{daily.article_count}} 篇文章</view
-      ><view class="link">阅读全文 ›</view></button
-    ><view wx:else class="empty"
-      ><view>{{dailyOutdated ? '今日暂无符合时效的摘要' : '今日暂无摘要'}}</view
-      ><view wx:if="{{recentDaily}}" class="meta">最近一期：{{recentDaily.day}}</view
-      ><button
-        wx:if="{{recentDaily}}"
-        class="secondary empty-action"
-        data-id="{{recentDaily.id}}"
-        bindtap="openReport"
-      >
-        查看最近一期
-      </button></view
-    ><article-card
-      wx:for="{{dailyItems}}"
-      wx:key="id"
-      article="{{item}}"
-      report-id="{{daily.id}}"
-  /></view>
-  <block wx:else
-    ><scroll-view scroll-x class="chips"
-      ><button
-        wx:for="{{categories}}"
-        wx:key="id"
-        class="chip {{category === item.id ? 'active' : ''}}"
-        data-id="{{item.id}}"
-        bindtap="changeCategory"
-      >
-        {{item.name}}
-      </button></scroll-view
-    ><view class="stack"
-      ><article-card wx:for="{{items}}" wx:key="id" article="{{item}}" /><view
-        wx:if="{{!items.length}}"
-        class="empty"
-        >暂无已发布文章</view
-      ><button
-        wx:elif="{{items.length < total}}"
-        class="end"
-        bindtap="loadMore"
-      >
-        {{pageLoading ? '正在加载…' : '加载更多'}}</button
-      ><view wx:else class="end">已显示 {{items.length}} 篇</view></view
-    ></block
-  ></block
->

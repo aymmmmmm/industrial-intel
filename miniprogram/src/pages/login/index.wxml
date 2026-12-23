@@ -1,30 +1,7 @@
-<view class="stack"
-  ><view class="panel"
-    ><view class="h1">账号登录</view
-    ><view class="meta"></view
-    ><view style="margin-top: 32rpx">账号</view
-    ><input
-      class="input"
-      value="{{username}}"
-      bindinput="username"
-      maxlength="80"
-      placeholder="阅读账号"
-    /><view>密码</view
-    ><input
-      class="input"
-      value="{{password}}"
-      bindinput="password"
-      password
-      maxlength="256"
-      confirm-type="done"
-      bindconfirm="submit"
-    /><view wx:if="{{error}}" class="error">{{error}}</view
-    ><button
-      class="primary"
-      bindtap="submit"
-      disabled="{{busy || !username || !password}}"
-    >
-      {{busy ? '正在登录…' : '登录'}}
-    </button></view
-  ></view
->
+<view class="page">
+  <view wx:if="{{bind}}" class="basis">这个微信还没有绑定账号。登录后会自动绑定，下次可以直接用微信登录。</view>
+  <view class="field">账号<input class="input" value="{{username}}" bindinput="username" maxlength="80" /></view>
+  <view class="field">密码<input class="input" value="{{password}}" bindinput="password" password maxlength="256" confirm-type="done" bindconfirm="submit" /></view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <button class="wide" bindtap="submit" disabled="{{busy || !username || !password}}">{{busy ? '正在登录…' : '登录'}}</button>
+</view>

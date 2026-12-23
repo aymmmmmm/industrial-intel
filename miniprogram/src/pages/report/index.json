@@ -1,9 +1,9 @@
 {
-  "navigationBarTitleText": "情报汇总",
+  "navigationBarTitleText": "日报",
   "usingComponents": {
     "page-state": "/components/page-state/index",
-    "article-card": "/components/article-card/index",
-    "content-section": "/components/content-section/index",
-    "source-sheet": "/components/source-sheet/index"
+    "digest-reminder": "/components/digest-reminder/index",
+    "article-item": "/components/article-item/index",
+    "content-blocks": "/components/content-blocks/index"
   }
 }

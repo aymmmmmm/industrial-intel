@@ -4,7 +4,10 @@ interface Session {
   cookie: string;
   csrf: string;
   member: Member;
+  expiresAt?: string;
 }
+// 两种登录都返回会话 Cookie 和校验码。
+const SIGN_IN = ["/auth/login", "/reader/wechat/login"];
 const KEY = "intel-session:" + API_BASE;
 let session: Session | null = null;
 let epoch = 0;
@@ -22,18 +25,15 @@ export function invalidateReads() {
   reads.clear();
 }
 function invalidateMutation(path: string) {
-  if (path.startsWith("/reader/notifications/")) {
+  if (path.startsWith("/reader/notifications/") || path === "/reader/preferences") {
     for (const key of reads.keys())
-      if (key.startsWith("/reader/notifications")) reads.delete(key);
+      if (key.startsWith("/reader/notifications") || key === "/reader/preferences") reads.delete(key);
     return;
   }
   revision++;
   for (const key of reads.keys()) {
     if (path.endsWith("/state")) {
       if (key.startsWith("/reader/articles") || key === "/reader/overview")
-        reads.delete(key);
-    } else if (path.endsWith("/follow")) {
-      if (key.startsWith("/reader/topics") || key === "/reader/overview")
         reads.delete(key);
     } else {
       reads.delete(key);
@@ -69,6 +69,14 @@ export function clearSession() {
 export function needsPasswordChange() {
   return !!current()?.member.must_change_password;
 }
+/** 会话已过有效期；旧版本保存的会话没有这个时间，由服务器判断。 */
+export function sessionExpired() {
+  const until = current()?.expiresAt;
+  return !!until && Date.parse(until) <= Date.now();
+}
+export function memberId() {
+  return current()?.member.id || "";
+}
 export function hasSession() {
   return !!current()?.cookie;
 }
@@ -96,7 +104,7 @@ function send<T>(
         }
         const body = res.data as Record<string, unknown>;
         if (res.statusCode >= 200 && res.statusCode < 300) {
-          if (path === "/auth/login") {
+          if (SIGN_IN.includes(path)) {
             const headers = res.header as Record<string, string>;
             const values = res.cookies?.length
               ? res.cookies
@@ -114,6 +122,7 @@ function send<T>(
               cookie,
               csrf: body.csrf_token as string,
               member: body.member as Member,
+              expiresAt: body.expires_at as string | undefined,
             };
             wx.setStorageSync(KEY, session);
           }
@@ -173,14 +182,6 @@ export function query(params: Record<string, string | number | undefined>) {
     )
     .join("&");
 }
-export async function logout() {
-  try {
-    await request("/auth/logout", "POST");
-  } finally {
-    clearSession();
-  }
-}
-
 // Refresh the already loaded range so returning from details keeps pagination intact.
 export async function refreshList<T>(
   path: string,

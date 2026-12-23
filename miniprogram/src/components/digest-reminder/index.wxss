@@ -1,0 +1,7 @@
+.reminder {
+  min-height: 100rpx;
+  margin: 28rpx 0 8rpx;
+  padding: 12rpx 12rpx 12rpx 28rpx;
+  background: #f3f7ff;
+  border-radius: 20rpx;
+}

@@ -1,11 +1,4 @@
 import type { Diagram, layoutDiagram } from "./diagram";
-export type Category =
-  | "analytics"
-  | "platform"
-  | "timeseries"
-  | "phm"
-  | "agent"
-  | "application";
 export interface Evidence {
   id: string;
   source_title: string;
@@ -13,9 +6,7 @@ export interface Evidence {
   source_date: string | null;
   locator: string;
   quote: string;
-  claim: string;
   conditions: string;
-  nature: string;
 }
 export interface Block {
   type: "paragraph" | "list" | "table";
@@ -24,24 +15,11 @@ export interface Block {
   headers: string[];
   rows: string[][];
   evidence_ids: string[];
-  refs?: Evidence[];
 }
 export interface Section {
   diagram?: Diagram | null;
-  diagramView?: ReturnType<typeof layoutDiagram>;
-  diagramRefs?: Evidence[];
   lead: string;
   blocks: Block[];
-}
-export interface Content {
-  title: string;
-  category: Category;
-  publisher: string;
-  source_date: string | null;
-  basis: string;
-  summary: { reading: string; insight: string };
-  reading: Section;
-  insight: Section;
 }
 export interface ImageReference {
   preview_kind?: "raster" | "svg";
@@ -50,72 +28,74 @@ export interface ImageReference {
   caption: string;
   source_url: string;
 }
-export interface ArticleImage extends ImageReference {
+export interface ArticleImage {
   url: string;
+  caption: string;
+  source_url: string;
   attribution?: string;
   license?: string;
 }
-export interface Article {
-  images?: ArticleImage[];
-  image_references?: ImageReference[];
-  diagram_preview?: { from: string; to: string; label: string } | null;
+/** 列表接口只返回标题、来源和摘要；正文字段只在文章详情和汇总中出现。 */
+export interface ArticleCard {
   id: string;
-  version: number;
-  content: Content;
-  sources: Evidence[];
   first_published_at: string;
-  readStateKnown?: boolean;
   read_at?: string | null;
   favorite?: boolean;
-  categoryName?: string;
-  displayDate?: string;
-  publishedDate?: string;
+  content: {
+    title: string;
+    category: string;
+    publisher: string;
+    source_date: string | null;
+    summary: { reading: string; insight: string };
+  };
 }
-export interface Topic {
-  id: string;
-  name: string;
-  facet: string;
-  count: number;
-  followed: boolean;
-}
-export interface Overview {
-  article_states?: Record<
-    string,
-    { read_at: string | null; favorite: boolean }
-  >;
-  total: number;
-  unread: number;
-  favorites: number;
-  follows: number;
-  history: number;
-  categories: Record<string, number>;
-}
-export interface Theme {
-  title: string;
-  article_ids: string[];
-  reading: Section;
-  insight: Section;
-  articles?: Article[];
+export interface Article extends ArticleCard {
+  content: ArticleCard["content"] & {
+    basis: string;
+    reading: Section;
+    insight: Section;
+  };
+  sources: Evidence[];
+  images?: ArticleImage[];
+  image_references?: ImageReference[];
 }
 export interface Report {
   id: string;
-  kind: string;
+  kind: "daily" | "weekly";
   window_start: string;
   window_end: string;
-  version: number;
-  content: { title: string; lead: string; themes: Theme[] };
+  content: {
+    title: string;
+    themes: Array<{
+      title: string;
+      article_ids: string[];
+      reading: Section;
+      insight: Section;
+    }>;
+  };
   sources: Article[];
-  period?: string;
 }
 export interface ReportCard {
   id: string;
   title: string;
-  lead: string;
   window_start: string;
   window_end: string;
   theme_count: number;
   article_count: number;
-  period?: string;
+  first_published_at?: string;
+  first_theme?: string | null;
+}
+export interface Overview {
+  total: number;
+  favorites: number;
+  history: number;
+  categories: Record<string, number>;
+  next_daily_at?: string | null;
+}
+export interface Topic {
+  name: string;
+  facet: string;
+  count: number;
 }
 export interface List<T> {
   items: T[];
@@ -126,12 +106,15 @@ export interface Member {
   id: string;
   display_name: string;
   username: string;
-  role: string;
 }
-export interface Preferences {
-  daily: boolean;
-  major: boolean;
-  weekly: boolean;
-  channel_status: string;
+export type NoticeKind = "daily" | "weekly" | "major";
+export type Preferences = Record<NoticeKind, boolean>;
+export interface Channel {
+  configured: boolean;
+  sending_enabled: boolean;
+  bound: boolean;
+  templates: Partial<Record<NoticeKind, string>>;
+  grants: Partial<Record<NoticeKind, number>> | null;
 }
+export type DiagramView = { title: string; caption: string; alt: string; layout: ReturnType<typeof layoutDiagram> };
 export type Tap = WechatMiniprogram.TouchEvent;

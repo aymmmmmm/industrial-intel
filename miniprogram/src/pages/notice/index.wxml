@@ -1,0 +1,21 @@
+<view class="page">
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent && channel}}">
+    <view wx:if="{{!channel.configured}}" class="empty">微信推送暂未开通</view>
+    <view wx:elif="{{!channel.bound}}" class="empty">
+      <view>还没有绑定微信，绑定后才能接收推送</view>
+      <button class="pill" disabled="{{saving}}" bindtap="bind">绑定微信</button>
+    </view>
+    <block wx:else>
+      <view class="basis">{{channel.sending_enabled ? '微信每次授权只能推送一条，可以连续订阅多次。' : '推送已暂停，恢复后才会发送。'}}</view>
+      <view wx:for="{{rows}}" wx:key="kind" class="line notice">
+        <view class="notice-name">
+          <view>{{item.name}}</view>
+          <view class="note">{{item.note}}</view>
+        </view>
+        <button wx:if="{{item.on}}" class="notice-close" disabled="{{saving}}" data-kind="{{item.kind}}" bindtap="closeNotice">关闭</button>
+        <button wx:if="{{item.button}}" class="pill {{item.light ? 'light' : ''}}" disabled="{{saving}}" data-kind="{{item.kind}}" bindtap="subscribe">{{item.button}}</button>
+      </view>
+    </block>
+  </block>
+</view>

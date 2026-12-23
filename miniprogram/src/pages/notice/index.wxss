@@ -1,0 +1,18 @@
+.basis {
+  margin: 16rpx 0;
+}
+.notice {
+  padding: 24rpx 0;
+}
+.notice-name {
+  flex: 1;
+  min-width: 0;
+}
+.notice-name .note {
+  font-size: 26rpx;
+}
+.notice-close {
+  flex: none;
+  padding: 16rpx;
+  color: #6f7783;
+}

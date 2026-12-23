@@ -1,43 +1,17 @@
-<page-state
-  loading="{{loading}}"
-  has-content="{{hasContent}}"
-  error="{{error}}"
-  auth-required="{{authRequired}}"
-  bindretry="retry"
-/><view wx:if="{{member && !authRequired && hasContent}}" class="stack"
-  ><view class="panel"
-    ><view class="profile"
-      ><view class="avatar">工</view
-      ><view
-        ><view class="h2">{{member.display_name}}</view
-        ><view class="sub"
-          >{{member.role === 'admin' ? '管理员' : '阅读成员'}}</view
-        ></view
-      ></view
-    ><view class="stats"
-      ><button class="stat" data-kind="favorites" bindtap="open">
-        <view class="number">{{overview.favorites}}</view>收藏</button
-      ><button class="stat" data-kind="follows" bindtap="open">
-        <view class="number">{{overview.follows}}</view>关注</button
-      ><button class="stat" data-kind="history" bindtap="open">
-        <view class="number">{{overview.history}}</view>已读
-      </button></view
-    ></view
-  ><view class="panel"
-    ><button class="menu" data-kind="favorites" bindtap="open">
-      <text>我的收藏</text
-      ><text class="muted">{{overview.favorites}} 篇 ›</text></button
-    ><button class="menu" data-kind="follows" bindtap="open">
-      <text>关注的专题</text
-      ><text class="muted">{{overview.follows}} 个 ›</text></button
-    ><button class="menu" data-kind="history" bindtap="open">
-      <text>阅读记录</text><text class="muted">{{overview.history}} 篇 ›</text>
-    </button></view
-  ><view class="panel"
-    ><button class="menu" data-kind="notifications" bindtap="open">
-      <text>通知与订阅</text><text class="muted">设置 ›</text></button
-    ><button class="menu" data-kind="account" bindtap="open">
-      <text>账号</text><text class="muted">›</text></button
-    ><button class="menu" bindtap="logout">退出登录</button></view
-  ></view
->
+<view class="page">
+  <view class="title">{{member.display_name || '我的'}}</view>
+  <view wx:if="{{!signedIn}}" class="empty guest">
+    <view>登录后可以收藏文章、保留阅读记录和订阅推送</view>
+    <button class="wide" disabled="{{busy}}" bindtap="wechatLogin">{{busy ? '正在登录…' : '微信登录'}}</button>
+    <button class="wide light" data-url="/pages/login/index" bindtap="openPage">账号密码登录</button>
+  </view>
+  <block wx:else>
+    <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" auth-required="{{authRequired}}" bindretry="retry" />
+    <view wx:if="{{hasContent}}" class="lines">
+      <button class="line" data-url="/pages/list/index?kind=favorites" bindtap="openPage">收藏<text class="note">{{overview.favorites}} 篇 ›</text></button>
+      <button class="line" data-url="/pages/list/index?kind=history" bindtap="openPage">阅读记录<text class="note">{{overview.history}} 篇 ›</text></button>
+      <button class="line" data-url="/pages/notice/index" bindtap="openPage">推送<text class="note">{{noticeText}} ›</text></button>
+      <button class="line" data-url="/pages/account/index" bindtap="openPage">账号<text class="note">›</text></button>
+    </view>
+  </block>
+</view>

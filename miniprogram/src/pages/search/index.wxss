@@ -1,0 +1,11 @@
+.names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 20rpx;
+}
+.name {
+  padding: 14rpx 28rpx;
+  border-radius: 40rpx;
+  background: #f3f4f6;
+}

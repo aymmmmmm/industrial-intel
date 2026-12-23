@@ -1,0 +1,8 @@
+<button class="item {{article.read ? 'read' : ''}}" data-id="{{article.id}}" data-report-id="{{reportId}}" bindtap="open">
+  <view class="row">
+    <text class="tag">{{article.direction}}</text>
+    <text class="note item-from">{{article.publisher}} · {{article.sourceDay}}</text>
+  </view>
+  <view class="item-title">{{article.title}}</view>
+  <view class="item-text">{{article.reading}}</view>
+</button>

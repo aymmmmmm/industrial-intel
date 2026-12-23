@@ -1,0 +1,29 @@
+.placeholder {
+  color: #747c88;
+}
+.directions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20rpx;
+}
+.direction {
+  padding: 26rpx 28rpx;
+  border-radius: 20rpx;
+  background: #f6f7f9;
+  font-size: 31rpx;
+  font-weight: 600;
+}
+.direction .note {
+  font-weight: 400;
+}
+.block-head {
+  padding-top: 52rpx;
+}
+.block-title {
+  font-size: 34rpx;
+  font-weight: 700;
+}
+.block-link {
+  padding: 12rpx 0 12rpx 24rpx;
+  color: #1f5fd6;
+}

@@ -1,99 +1,38 @@
-import { hasSession, request, sessionStamp } from "../../lib/api";
-import { Report, Evidence, Overview, Tap } from "../../lib/types";
-import {
-  statusData,
-  beginRefresh,
-  completeRefresh,
-  scrollMethods,
-  failure,
-  report,
-} from "../../lib/view";
-const refreshes = new WeakMap<object, object>();
+import { request } from "../../lib/api";
+import { begin, finish, screenMethods, statusData } from "../../lib/screen";
+import { Overview, Report } from "../../lib/types";
+import { ReportView, openArticle, report } from "../../lib/view";
+
+const blank = { value: null as ReportView | null, nextAt: "" };
+
+/** 日报和周报；微信通知和分享都打开这个页面。 */
 Component({
-  data: {
-    ...statusData,
-    id: "",
-    value: null as Report | null,
-    source: null as Evidence | null,
-  },
+  data: { ...statusData, ...blank, id: "" },
   methods: {
-    ...scrollMethods,
+    ...screenMethods,
     onLoad(q: Record<string, string>) {
       this.setData({ id: q.id || "" });
     },
-    onUnload() {
-      refreshes.delete(this);
-    },
-    async onShow() {
-      await this.showCached();
-    },
-    async onPullDownRefresh() {
-      try {
-        await this.showCached(true);
-      } finally {
-        wx.stopPullDownRefresh();
-      }
-    },
     async refresh() {
-      const id = this.data.id;
-      const epoch = sessionStamp();
-      const refresh = {};
-      refreshes.set(this, refresh);
-      const current = () => refreshes.get(this) === refresh && this.data.id === id && sessionStamp() === epoch;
-      beginRefresh(this);
-
-      this.setData({
-        loading: true,
-        error: "",
-        authRequired: false,
-        source: null,
-      });
+      const { id } = this.data;
+      const run = begin(this, id, blank);
       try {
-        const r = await request<Report>("/digests/" + encodeURIComponent(id));
-        if (!current()) return;
-        this.setData({ value: report(r), loading: false });
-        completeRefresh(this);
-        if (hasSession()) {
-          void request<Overview>("/reader/overview").then((overview) => {
-            if (!current() || !overview.article_states) return;
-            const sources = r.sources.map((a) => ({
-              ...a,
-              ...overview.article_states?.[a.id],
-            }));
-            this.setData({ value: report({ ...r, sources }) });
-          }).catch(() => {
-            // The report remains readable when personal statistics are unavailable.
-          });
-        }
-      } catch (e) {
-        if (refreshes.get(this) !== refresh || this.data.id !== id) return;
-        failure(this, e);
+        const [data, overview] = await Promise.all([
+          request<Report>("/digests/" + encodeURIComponent(id)),
+          request<Overview>("/reader/overview").catch(() => null),
+        ]);
+        if (!run.current()) return;
+        const value = report(data);
+        wx.setNavigationBarTitle({ title: value.weekly ? "周报" : "日报" });
+        finish(this, { value, nextAt: overview?.next_daily_at || "" });
+      } catch (error) {
+        run.fail(error);
       }
     },
-    jumpTheme(e: Tap) {
-      const index = Number(e.currentTarget.dataset.index);
-      if (
-        !Number.isInteger(index) ||
-        index < 0 ||
-        index >= (this.data.value?.content.themes.length || 0)
-      )
-        return;
-      wx.pageScrollTo({ selector: "#theme-" + index, duration: 200 });
-    },
-    showSource(e: WechatMiniprogram.CustomEvent<{ id: string }>) {
-      this.setData({
-        source:
-          this.data.value?.sources
-            .flatMap((a) => a.sources)
-            .find((s) => s.id === e.detail.id) || null,
-      });
-    },
-    closeSource() {
-      this.setData({ source: null });
-    },
+    openArticle,
     onShareAppMessage() {
       return {
-        title: this.data.value?.content.title || "工业情报汇总",
+        title: this.data.value?.shareTitle || "工业情报",
         path: "/pages/report/index?id=" + encodeURIComponent(this.data.id),
       };
     },

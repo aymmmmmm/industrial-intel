@@ -1,18 +1,23 @@
 <view wx:if="{{authRequired}}" class="empty">
-  <view>{{error || '请登录阅读账号'}}</view
-  ><button class="primary empty-action" bindtap="login">登录</button>
+  <view>{{error || '登录后可以查看'}}</view>
+  <button class="pill" bindtap="login">登录</button>
 </view>
-<view wx:elif="{{error}}" class="{{hasContent ? 'update-notice' : 'empty'}}">
-  <view class="notice-text"
-    ><view class="error">{{error}}</view
-    ><view wx:if="{{hasContent}}" class="meta"
-      >当前显示上次加载的内容</view
-    ></view
-  >
-  <button class="secondary" bindtap="retry">重试</button>
+<view wx:elif="{{error && hasContent}}" class="stale row">
+  <view class="stale-text">
+    <view>更新失败，当前是上次加载的内容</view>
+    <view class="stale-reason">{{error}}</view>
+  </view>
+  <button class="pill light" bindtap="retry">重试</button>
 </view>
-<view
-  wx:elif="{{loading}}"
-  class="{{hasContent ? 'update-notice loading-notice' : 'empty'}}"
-  >{{hasContent ? '正在更新…' : '正在加载…'}}</view
->
+<view wx:elif="{{error}}" class="empty">
+  <view>{{error}}</view>
+  <button wx:if="{{gone}}" class="pill" bindtap="today">返回今日</button>
+  <button wx:else class="pill" bindtap="retry">重试</button>
+</view>
+<view wx:elif="{{loading && !hasContent}}" aria-label="正在加载">
+  <view wx:for="{{3}}" wx:key="*this" class="skeleton">
+    <view class="bone short" />
+    <view class="bone title" />
+    <view class="bone" />
+  </view>
+</view>

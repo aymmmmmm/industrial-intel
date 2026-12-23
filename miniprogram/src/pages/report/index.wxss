@@ -1,0 +1,20 @@
+.report-title {
+  margin-bottom: 0;
+}
+.theme {
+  padding-top: 40rpx;
+}
+.theme + .theme {
+  margin-top: 52rpx;
+  padding-top: 36rpx;
+  border-top: 1rpx solid #eceef1;
+}
+.theme .theme-title {
+  margin-top: 0;
+}
+.theme-article {
+  flex: 1;
+  min-width: 0;
+  font-size: 30rpx;
+  line-height: 1.5;
+}

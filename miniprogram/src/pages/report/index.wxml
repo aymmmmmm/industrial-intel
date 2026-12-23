@@ -1,46 +1,28 @@
-<page-state
-  loading="{{loading}}"
-  has-content="{{hasContent}}"
-  error="{{error}}"
-  auth-required="{{authRequired}}"
-  bindretry="retry"
-/><view wx:if="{{value && !authRequired && hasContent}}" class="article"
-  ><view class="meta"
-    >{{value.kind === 'daily' ? '每日摘要' : '每周情报'}} ·
-    {{value.period}}</view
-  ><view class="article-title">{{value.content.title}}</view
-  ><view>{{value.content.lead}}</view
-  ><view wx:if="{{value.content.themes.length > 1}}" class="report-contents">
-    <view class="h2">本期主题</view>
-    <button
-      wx:for="{{value.content.themes}}"
-      wx:key="index"
-      data-index="{{index}}"
-      bindtap="jumpTheme"
-    >
-      <text class="contents-number">{{index + 1}}</text
-      ><text>{{item.title}}</text><text class="link">↓</text>
-    </button> </view
-  ><view
-    wx:for="{{value.content.themes}}"
-    wx:key="index"
-    id="theme-{{index}}"
-    class="theme"
-    ><view class="h2">{{item.title}}</view
-    ><content-section
-      section="{{item.reading}}"
-      bindsource="showSource" /><content-section
-      tone="insight"
-      section="{{item.insight}}"
-      bindsource="showSource" /><view class="meta">关联文章 · 本期引用版本</view
-    ><article-card
-      wx:for="{{item.articles}}"
-      wx:for-item="a"
-      wx:key="id"
-      article="{{a}}"
-      report-id="{{value.id}}" /></view
-  ><view class="tools"
-    ><button class="secondary" open-type="share">分享汇总</button
-    ><button class="secondary" bindtap="backToTop">回顶部 ↑</button></view
-  ></view
-><source-sheet source="{{source}}" bindclose="closeSource" />
+<view class="page {{value.weekly ? 'with-bar' : ''}}">
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent}}">
+    <view class="heading report-title">{{value.title}}</view>
+    <block wx:if="{{value.weekly}}">
+      <view class="note">{{value.themes.length}} 个主题 · {{value.count}} 篇文章</view>
+      <view wx:for="{{value.themes}}" wx:key="index" wx:for-item="theme" class="theme">
+        <view class="subheading theme-title">{{theme.title}}</view>
+        <view class="point"><view class="note">讲了什么</view>{{theme.reading}}</view>
+        <view class="point value"><view class="note">价值和前提</view>{{theme.insight}}</view>
+        <content-blocks blocks="{{theme.blocks}}" first="{{0}}" label="展开解读" />
+        <button wx:for="{{theme.articles}}" wx:key="id" class="line" data-id="{{item.id}}" data-report-id="{{id}}" bindtap="openArticle">
+          <view class="theme-article">{{item.title}}</view>
+          <view class="note">›</view>
+        </button>
+      </view>
+    </block>
+    <block wx:else>
+      <view class="note">{{value.count}} 篇</view>
+      <digest-reminder next-at="{{nextAt}}" />
+      <article-item wx:for="{{value.articles}}" wx:key="id" article="{{item}}" report-id="{{id}}" />
+      <button class="more" bindtap="browseToday">更早的文章</button>
+    </block>
+  </block>
+</view>
+<view wx:if="{{hasContent && value.weekly}}" class="bar">
+  <button open-type="share"><image src="/assets/share.svg" />分享</button>
+</view>

@@ -1,15 +1,11 @@
-<view class="frame {{compact ? (failed ? '' : 'thumb') : 'figure'}}">
-  <image wx:if="{{src}}" class="photo" src="{{src}}"
-    mode="{{compact ? 'aspectFit' : 'widthFix'}}" aria-label="{{photo.caption}}"
-    data-src="{{src}}" bindtap="previewPhoto" binderror="imageError" />
-  <block wx:if="{{!compact}}">
-    <view wx:if="{{photo.caption}}" class="caption">{{photo.caption}}</view>
-    <view class="credit">
-      <text wx:if="{{photo.attribution}}">{{photo.attribution}} </text>
-      <button wx:if="{{licenseUrl}}" class="source" aria-label="复制{{licenseLabel}}许可链接"
-        data-url="{{licenseUrl}}" bindtap="copyImageSource">{{licenseLabel}}</button>
-      <text wx:elif="{{licenseLabel}}">{{licenseLabel}} </text>
-      <button class="source" data-url="{{photo.source_url}}" bindtap="copyImageSource">复制原图出处</button>
-    </view>
-  </block>
+<view class="photo-frame">
+  <image wx:if="{{src}}" class="photo" src="{{src}}" mode="widthFix" aria-label="{{photo.caption}}" data-src="{{src}}" bindtap="previewPhoto" binderror="imageError" />
+  <view wx:elif="{{failed}}" class="basis">配图加载失败</view>
+  <view wx:if="{{photo.caption}}" class="note">{{photo.caption}}</view>
+  <view class="note">
+    <text wx:if="{{photo.attribution}}">{{photo.attribution}} · </text>
+    <button wx:if="{{licenseUrl}}" class="photo-link" aria-label="复制{{licenseLabel}}许可链接" data-url="{{licenseUrl}}" bindtap="copyImageSource">{{licenseLabel}}</button>
+    <text wx:elif="{{licenseLabel}}">{{licenseLabel}}</text>
+    <button class="photo-link" data-url="{{photo.source_url}}" bindtap="copyImageSource">复制原图出处</button>
+  </view>
 </view>

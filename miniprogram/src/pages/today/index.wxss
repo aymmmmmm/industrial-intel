@@ -1,0 +1,4 @@
+.day {
+  padding-top: 40rpx;
+  font-weight: 600;
+}

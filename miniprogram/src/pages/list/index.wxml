@@ -1,0 +1,12 @@
+<view class="page">
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent}}">
+    <view wx:if="{{!items.length}}" class="empty">{{source.empty}}</view>
+    <view wx:elif="{{kind === 'direction'}}" class="note">{{total}} 篇</view>
+    <block wx:for="{{items}}" wx:key="id">
+      <weekly-item wx:if="{{kind === 'weekly'}}" report="{{item}}" />
+      <article-item wx:else article="{{item}}" />
+    </block>
+    <button wx:if="{{items.length < total}}" class="more" bindtap="loadMore">{{pageLoading ? '正在加载…' : '加载更多'}}</button>
+  </block>
+</view>

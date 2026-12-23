@@ -1,25 +1,32 @@
-.update-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24rpx;
-  padding: 16rpx 32rpx;
-  background: #fff8ee;
-  font-size: 26rpx;
+.stale {
+  background: #fff4ec;
+  color: #8f3f0c;
+  border-radius: 16rpx;
+  padding: 16rpx 16rpx 16rpx 24rpx;
+  margin: 24rpx 0 16rpx;
+  font-size: 28rpx;
 }
-.notice-text {
+.stale-text {
   flex: 1;
   min-width: 0;
-  overflow-wrap: break-word;
 }
-.update-notice .error,
-.update-notice .meta {
-  margin: 0;
+.stale-reason {
+  font-size: 25rpx;
 }
-.update-notice button {
-  flex-shrink: 0;
+.skeleton {
+  padding: 28rpx 0 12rpx;
 }
-.loading-notice {
-  background: #eef4ff;
-  color: #4e5969;
+.bone {
+  width: 80%;
+  height: 30rpx;
+  margin-top: 24rpx;
+  border-radius: 10rpx;
+  background: #eef0f3;
+}
+.bone.short {
+  width: 35%;
+}
+.bone.title {
+  width: 100%;
+  height: 40rpx;
 }

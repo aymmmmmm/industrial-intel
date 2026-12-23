@@ -1,13 +1,14 @@
 {
   "pages": [
     "pages/today/index",
-    "pages/topics/index",
-    "pages/weekly/index",
+    "pages/discover/index",
     "pages/me/index",
     "pages/article/index",
     "pages/report/index",
-    "pages/topic/index",
-    "pages/personal/index",
+    "pages/list/index",
+    "pages/search/index",
+    "pages/notice/index",
+    "pages/account/index",
     "pages/login/index",
     "pages/password/index"
   ],
@@ -15,11 +16,12 @@
     "navigationBarTitleText": "工业情报",
     "navigationBarBackgroundColor": "#ffffff",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#f4f5f7",
+    "backgroundColor": "#ffffff",
+    "backgroundTextStyle": "dark",
     "enablePullDownRefresh": true
   },
   "tabBar": {
-    "color": "#86909c",
+    "color": "#7a828e",
     "selectedColor": "#1f5fd6",
     "backgroundColor": "#ffffff",
     "borderStyle": "white",
@@ -31,16 +33,10 @@
         "selectedIconPath": "assets/today-active.png"
       },
       {
-        "pagePath": "pages/topics/index",
-        "text": "专题",
-        "iconPath": "assets/topics-idle.png",
-        "selectedIconPath": "assets/topics-active.png"
-      },
-      {
-        "pagePath": "pages/weekly/index",
-        "text": "周报",
-        "iconPath": "assets/weekly-idle.png",
-        "selectedIconPath": "assets/weekly-active.png"
+        "pagePath": "pages/discover/index",
+        "text": "发现",
+        "iconPath": "assets/discover-idle.png",
+        "selectedIconPath": "assets/discover-active.png"
       },
       {
         "pagePath": "pages/me/index",

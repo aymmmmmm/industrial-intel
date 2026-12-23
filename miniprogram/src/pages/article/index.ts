@@ -1,147 +1,96 @@
-import { ApiError, request, query, hasSession } from "../../lib/api";
-import { Article, Report, Evidence, Tap } from "../../lib/types";
-import {
-  statusData,
-  beginRefresh,
-  completeRefresh,
-  scrollMethods,
-  checkLogin,
-  failure,
-  article,
-} from "../../lib/view";
+import { ApiError, hasSession, query, request } from "../../lib/api";
+import { begin, failure, finish, screenMethods, signedIn, statusData } from "../../lib/screen";
+import { Article, Evidence, ImageReference, Report, Tap } from "../../lib/types";
+import { ArticleView, EvidenceView, article, copyText, evidence, toast } from "../../lib/view";
+
+const blank = {
+  value: null as ArticleView | null,
+  source: null as EvidenceView | null,
+  figure: null as ImageReference | null,
+};
+/** 原文摘录较长，点开出处时才放进页面数据。 */
+const sources = new WeakMap<object, Evidence[]>();
+const needsLogin = (error: unknown) => error instanceof ApiError && [401, 403, 428].includes(error.status);
+
 Component({
-  data: {
-    ...statusData,
-    id: "",
-    reportId: "",
-    value: null as Article | null,
-    source: null as Evidence | null,
-    saving: false,
-    stateError: "",
-    sourcesExpanded: false,
-  },
+  data: { ...statusData, ...blank, id: "", reportId: "", saving: false },
   methods: {
-    ...scrollMethods,
+    ...screenMethods,
     onLoad(q: Record<string, string>) {
       this.setData({ id: q.id || "", reportId: q.report || "" });
     },
-    async onShow() {
-      await this.showCached();
-    },
-    async onPullDownRefresh() {
-      try {
-        await this.showCached(true);
-      } finally {
-        wx.stopPullDownRefresh();
-      }
-    },
     async refresh() {
-      beginRefresh(this);
-
-      this.setData({
-        loading: true,
-        error: "",
-        authRequired: false,
-        source: null,
-        stateError: "",
-        sourcesExpanded: false,
-      });
+      const { id, reportId } = this.data;
+      const run = begin(this, id + "|" + reportId, blank);
+      const path = "/reader/articles/" + encodeURIComponent(id);
       try {
-        let value = await request<Article>(
-          "/reader/articles/" + encodeURIComponent(this.data.id),
-        );
-        if (this.data.reportId) {
-          const report = await request<Report>(
-            "/digests/" + encodeURIComponent(this.data.reportId),
-          );
-          const frozen = report.sources.find((a) => a.id === this.data.id);
+        let value = await request<Article>(path);
+        if (reportId) {
+          // 从日报或周报打开时，显示当期收录的版本。
+          const report = await request<Report>("/digests/" + encodeURIComponent(reportId));
+          const frozen = report.sources.find((a) => a.id === id);
           if (!frozen) throw new Error("本期汇总未引用这篇文章");
-          value = {
-            ...frozen,
-            favorite: value.favorite,
-            read_at: value.read_at,
-          };
+          value = { ...frozen, favorite: value.favorite, read_at: value.read_at };
         }
-        this.setData({ value: article(value), loading: false });
-        completeRefresh(this);
-        if (!hasSession()) return;
-        try {
-          await request(
-            "/reader/articles/" + encodeURIComponent(this.data.id) + "/state",
-            "PUT",
-            { read: true },
-          );
-        } catch (e) {
-          if (e instanceof ApiError && [401, 403, 428].includes(e.status))
-            return;
-          this.setData({
-            stateError: e instanceof Error ? e.message : "阅读记录保存失败",
-          });
-        }
-      } catch (e) {
-        failure(this, e);
+        if (!run.current()) return;
+        sources.set(this, value.sources);
+        finish(this, { value: article(value), source: null, figure: null });
+      } catch (error) {
+        run.fail(error);
+        return;
+      }
+      if (!hasSession()) return;
+      try {
+        await request(path + "/state", "PUT", { read: true });
+      } catch (error) {
+        if (!needsLogin(error)) toast("阅读记录保存失败");
       }
     },
     async favorite() {
-      if (!this.data.value || this.data.saving) return;
-      if (!hasSession()) {
-        wx.navigateTo({ url: "/pages/login/index" });
-        return;
-      }
-      if (!checkLogin(this)) return;
-      this.setData({ saving: true, stateError: "" });
+      const { value, saving, id } = this.data;
+      if (!value || saving || !signedIn()) return;
+      this.setData({ saving: true });
       try {
-        const s = await request<{ favorite: boolean }>(
-          "/reader/articles/" + encodeURIComponent(this.data.id) + "/state",
+        const { favorite } = await request<{ favorite: boolean }>(
+          "/reader/articles/" + encodeURIComponent(id) + "/state",
           "PUT",
-          { favorite: !this.data.value.favorite },
+          { favorite: !value.favorite },
         );
-        this.setData({ value: { ...this.data.value, favorite: s.favorite } });
-        wx.showToast({
-          title: s.favorite ? "已收藏" : "已取消收藏",
-          icon: "none",
-        });
-      } catch (e) {
-        if (e instanceof ApiError && [401, 403, 404, 428].includes(e.status))
-          failure(this, e);
-        this.setData({
-          stateError: e instanceof Error ? e.message : "收藏保存失败",
-        });
+        this.setData({ "value.favorite": favorite });
+        toast(favorite ? "已收藏" : "已取消收藏");
+      } catch (error) {
+        if (needsLogin(error) || (error instanceof ApiError && error.status === 404)) failure(this, error);
+        else toast(error instanceof Error ? error.message : "收藏保存失败");
       } finally {
         this.setData({ saving: false });
       }
     },
-    jumpSection(e: Tap) {
-      const section = e.currentTarget.dataset.id;
-      if (!["reading", "insight", "sources"].includes(section)) return;
-      wx.pageScrollTo({ selector: "#" + section, duration: 200 });
+    copyLink() {
+      const all = sources.get(this) || [];
+      const links = all.filter((s, i) => all.findIndex((x) => x.url === s.url) === i);
+      const copy = (url: string) => copyText(url, "原文链接已复制");
+      if (links.length === 1) copy(links[0].url);
+      else if (links.length)
+        wx.showActionSheet({
+          itemList: links.slice(0, 6).map((s) => s.source_title),
+          success: ({ tapIndex }) => copy(links[tapIndex].url),
+        });
     },
-    toggleSources() {
-      this.setData({ sourcesExpanded: !this.data.sourcesExpanded });
+    showSource(e: WechatMiniprogram.CustomEvent<{ id: string; no: number }>) {
+      const found = sources.get(this)?.find((s) => s.id === e.detail.id);
+      this.setData({ source: found ? evidence(found, e.detail.no) : null });
     },
-    showSource(e: WechatMiniprogram.CustomEvent<{ id: string }>) {
-      this.setData({
-        source:
-          this.data.value?.sources.find((s) => s.id === e.detail.id) || null,
-      });
+    showFigure(e: Tap) {
+      this.setData({ figure: this.data.value?.figures[e.currentTarget.dataset.index] || null });
     },
-    sourceRow(e: Tap) {
-      this.setData({
-        source:
-          this.data.value?.sources.find(
-            (s) => s.id === e.currentTarget.dataset.id,
-          ) || null,
-      });
-    },
-    closeSource() {
-      this.setData({ source: null });
+    closeSheet() {
+      this.setData({ source: null, figure: null });
     },
     onShareAppMessage() {
+      const { id, reportId, value } = this.data;
       return {
-        title: this.data.value?.content.title || "工业情报",
-        path:
-          "/pages/article/index?" +
-          query({ id: this.data.id, report: this.data.reportId }),
+        title: value?.title || "工业情报",
+        path: "/pages/article/index?" + query({ id, report: reportId }),
       };
     },
   },

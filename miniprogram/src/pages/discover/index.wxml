@@ -1,0 +1,26 @@
+<view class="page">
+  <view class="title">发现</view>
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent}}">
+    <button class="search placeholder" data-url="/pages/search/index" bindtap="openPage">搜索文章、产品或机构</button>
+    <view class="directions">
+      <button wx:for="{{directions}}" wx:key="id" class="direction" data-url="/pages/list/index?kind=direction&id={{item.id}}" bindtap="openPage">
+        <view>{{item.name}}</view>
+        <view wx:if="{{counts.length}}" class="note">{{counts[index]}} 篇</view>
+      </button>
+    </view>
+    <block wx:if="{{latestWeekly}}">
+      <view class="row block-head">
+        <view class="block-title">周报</view>
+        <button class="block-link" data-url="/pages/list/index?kind=weekly" bindtap="openPage">全部 {{weeklyTotal}} 期</button>
+      </view>
+      <weekly-item report="{{latestWeekly}}" />
+    </block>
+    <view class="row block-head">
+      <view class="block-title">全部文章</view>
+      <view class="note">{{total}} 篇</view>
+    </view>
+    <article-item wx:for="{{items}}" wx:key="id" article="{{item}}" />
+    <button wx:if="{{items.length < total}}" class="more" bindtap="loadMore">{{pageLoading ? '正在加载…' : '加载更多'}}</button>
+  </block>
+</view>

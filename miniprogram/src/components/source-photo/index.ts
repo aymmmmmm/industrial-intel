@@ -2,10 +2,8 @@ import { copyImageSource, previewCachedPhoto, readPhoto } from "../../lib/source
 
 interface PhotoState {
   path: string;
-  visible: boolean;
   revision: number;
   bufferUrl?: string;
-  observer?: WechatMiniprogram.IntersectionObserver;
 }
 const states = new WeakMap<object, PhotoState>();
 
@@ -18,7 +16,7 @@ function release(state: PhotoState) {
 }
 
 Component({
-  properties: { photo: Object, compact: Boolean },
+  properties: { photo: Object },
   data: { src: "", failed: false, licenseLabel: "", licenseUrl: "" },
   observers: {
     "photo.license"(license: string) {
@@ -37,46 +35,21 @@ Component({
       release(state);
       state.path = this.data.photo?.url || "";
       this.setData({ src: "", failed: false });
-      if (state.visible) void this.loadPhoto();
+      void this.loadPhoto();
     },
   },
   lifetimes: {
     attached() {
       const state: PhotoState = {
         path: this.data.photo?.url || "",
-        visible: true,
         revision: 0,
       };
       states.set(this, state);
-      if (
-        this.data.compact &&
-        typeof wx.createIntersectionObserver === "function"
-      ) {
-        state.visible = false;
-        wx.nextTick(() => {
-          if (states.get(this) !== state) return;
-          state.observer = wx.createIntersectionObserver(this);
-          state.observer.relativeToViewport({ top: 100, bottom: 100 })
-            .observe(".frame", (e) => {
-              const visible = e.intersectionRatio > 0;
-              if (visible === state.visible || states.get(this) !== state) return;
-              state.visible = visible;
-              if (visible) {
-                void this.loadPhoto();
-              } else {
-                release(state);
-                this.setData({ src: "" });
-              }
-            });
-        });
-      } else {
-        void this.loadPhoto();
-      }
+      void this.loadPhoto();
     },
     detached() {
       const state = states.get(this);
       if (!state) return;
-      state.observer?.disconnect();
       release(state);
       states.delete(this);
     },
@@ -84,11 +57,10 @@ Component({
   methods: {
     copyImageSource,
     previewPhoto() {
-      if (!this.data.compact) previewCachedPhoto(this.data.photo?.url || "");
+      previewCachedPhoto(this.data.photo?.url || "");
     },
-    failPhoto(url: string) {
+    failPhoto() {
       this.setData({ failed: true, src: "" });
-      if (this.data.compact) this.triggerEvent("unavailable", { url });
     },
     async loadPhoto() {
       const state = states.get(this);
@@ -105,10 +77,10 @@ Component({
           const encoded = wx.arrayBufferToBase64(bytes);
           this.setData({ src: "data:image/" + mime + ";base64," + encoded });
         } else {
-          this.failPhoto(state.path);
+          this.failPhoto();
         }
       } catch {
-        if (revision === state.revision) this.failPhoto(state.path);
+        if (revision === state.revision) this.failPhoto();
       }
     },
     imageError(e: WechatMiniprogram.CustomEvent) {
@@ -116,7 +88,7 @@ Component({
       const state = states.get(this);
       if (!state) return;
       release(state);
-      this.failPhoto(state.path);
+      this.failPhoto();
     },
   },
 });

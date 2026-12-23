@@ -1,0 +1,6 @@
+.guest {
+  padding-top: 140rpx;
+}
+.lines {
+  margin-top: 24rpx;
+}

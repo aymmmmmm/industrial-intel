@@ -1,0 +1,7 @@
+<button class="item" data-id="{{report.id}}" bindtap="open">
+  <view class="row">
+    <text class="tag">周报</text>
+    <text class="note item-from">{{report.range}} · {{report.count}} 篇</text>
+  </view>
+  <view class="item-title">{{report.title}}</view>
+</button>

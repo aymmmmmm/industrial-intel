@@ -1,13 +1,12 @@
 .diagram {
-  margin: 0 0 30rpx;
+  margin-bottom: 36rpx;
   padding: 24rpx 0;
   background: #f7f9fc;
-  border: 1rpx solid #e2e8f1;
-  border-radius: 16rpx;
+  border-radius: 20rpx;
   overflow: hidden;
 }
 .diagram-title {
-  padding: 0 20rpx 12rpx;
+  padding: 0 28rpx 12rpx;
   font-size: 29rpx;
   font-weight: 600;
   color: #24364c;
@@ -79,26 +78,9 @@
 .diagram-edge-label.inference {
   color: #8b6226;
 }
-.diagram-caption,
-.diagram-alt {
-  padding: 8rpx 20rpx;
+.diagram-caption {
+  padding: 8rpx 28rpx;
   font-size: 25rpx;
-  line-height: 1.7;
-  color: #596679;
-}
-.diagram-actions {
-  display: flex;
-  gap: 24rpx;
-  padding: 12rpx 20rpx 0;
-}
-.diagram-actions button,
-.diagram-citation {
-  font-size: 24rpx;
-  color: #1f5fd6;
-  text-align: left;
-  line-height: 1.7;
-}
-.diagram-citation {
-  padding: 12rpx 20rpx;
-  word-break: break-all;
+  line-height: 1.6;
+  color: #6f7783;
 }

@@ -78,10 +78,12 @@ npm run build
 
 [交互结果与页面宽度](../artifacts/devtools-validation-20261103/interaction-results.json) · [开发者工具桌面](../artifacts/devtools-validation-20261103/desktop.png)
 
-专用账号保留一项收藏和一项关注，通知偏好已恢复；密码只保存在 `data/miniprogram-review-credentials.json`，未写入源码或验证文档。验证脚本依赖当前三篇文章和两份汇总，且要求专用账号已登录，不是通用生产巡检脚本：
+专用账号保留一项收藏和一项关注，通知偏好已恢复；密码只保存在 `data/miniprogram-review-credentials.json`，未写入源码或验证文档。
+
+当前页面用下面的命令逐页检查并截图，运行前须在开发者工具中完整编译：
 
 ```bash
-node scripts/wechat/verify.cjs
+node scripts/wechat/verify-pages.cjs artifacts/pages
 ```
 
 ## 查看与未验证范围

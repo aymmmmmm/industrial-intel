@@ -1,0 +1,12 @@
+<view class="reminder row">
+  <view wx:if="{{pending.daily}}">微信已允许，授权尚未保存</view>
+  <view wx:elif="{{channel.grants.daily && prefs.daily}}">
+    <view>已订阅下一期日报</view>
+    <view class="note">{{when ? when + '，' : ''}}有新文章时推送</view>
+  </view>
+  <view wx:else>
+    <view>下一期日报</view>
+    <view wx:if="{{when}}" class="note">{{when}}</view>
+  </view>
+  <button wx:if="{{pending.daily || !(channel.grants.daily && prefs.daily)}}" class="pill" disabled="{{saving}}" data-kind="daily" bindtap="tap">{{pending.daily ? '重试' : '订阅'}}</button>
+</view>

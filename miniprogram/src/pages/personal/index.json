@@ -1,9 +1,0 @@
-{
-  "navigationBarTitleText": "我的内容",
-  "usingComponents": {
-    "page-state": "/components/page-state/index",
-    "article-card": "/components/article-card/index",
-    "content-section": "/components/content-section/index",
-    "source-sheet": "/components/source-sheet/index"
-  }
-}

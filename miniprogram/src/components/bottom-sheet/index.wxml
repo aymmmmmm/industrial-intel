@@ -1,0 +1,9 @@
+<view class="mask" bindtap="close">
+  <view class="sheet" catchtap="hold">
+    <view class="row">
+      <view class="sheet-title">{{title}}</view>
+      <button class="sheet-close" bindtap="close">关闭</button>
+    </view>
+    <slot />
+  </view>
+</view>

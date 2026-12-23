@@ -1,10 +1,10 @@
 import {
   request,
-  clearSession,
   hasSession,
   needsPasswordChange,
   ApiError,
 } from "../../lib/api";
+import { forgetSession } from "../../lib/session";
 Component({
   data: {
     current: "",
@@ -13,8 +13,12 @@ Component({
     busy: false,
     error: "",
     required: false,
+    bind: false,
   },
   methods: {
+    onLoad(q: Record<string, string>) {
+      this.setData({ bind: q.bind === "1" });
+    },
     onShow() {
       if (!hasSession()) {
         wx.redirectTo({ url: "/pages/login/index" });
@@ -48,10 +52,10 @@ Component({
           current_password: current,
           new_password: password,
         });
-        clearSession();
+        forgetSession();
         this.setData({ current: "", password: "", confirmation: "" });
         wx.showToast({ title: "密码已修改，请重新登录", icon: "none" });
-        wx.redirectTo({ url: "/pages/login/index" });
+        wx.redirectTo({ url: "/pages/login/index" + (this.data.bind ? "?bind=1" : "") });
       } catch (e) {
         if (e instanceof ApiError && [401, 403].includes(e.status))
           wx.redirectTo({ url: "/pages/login/index" });

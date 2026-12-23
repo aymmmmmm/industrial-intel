@@ -1,0 +1,13 @@
+<view class="page">
+  <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+  <block wx:if="{{hasContent}}">
+    <view class="line">账号<text class="note">{{member.username}}</text></view>
+    <view wx:if="{{channel.configured}}" class="line">
+      <text>微信</text>
+      <text wx:if="{{channel.bound}}" class="note">已绑定</text>
+      <button wx:else class="tag bind" disabled="{{saving}}" bindtap="bind">绑定</button>
+    </view>
+    <button class="line" data-url="/pages/password/index" bindtap="openPage">修改密码<text class="note">›</text></button>
+    <button class="wide light logout" disabled="{{saving}}" bindtap="logout">退出登录</button>
+  </block>
+</view>

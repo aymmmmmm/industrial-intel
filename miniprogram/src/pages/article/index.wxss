@@ -1,0 +1,14 @@
+.article-basis {
+  margin-bottom: 40rpx;
+}
+.lead {
+  margin-bottom: 20rpx;
+  font-size: 31rpx;
+  font-weight: 600;
+}
+.figure-caption {
+  flex: 1;
+  min-width: 0;
+  font-size: 30rpx;
+  overflow-wrap: break-word;
+}

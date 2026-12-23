@@ -1,0 +1,7 @@
+{
+  "usingComponents": {
+    "page-state": "/components/page-state/index",
+    "article-item": "/components/article-item/index",
+    "weekly-item": "/components/weekly-item/index"
+  }
+}

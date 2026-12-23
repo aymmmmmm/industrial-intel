@@ -1,0 +1,23 @@
+.mask {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(0, 0, 0, 0.4);
+}
+.sheet {
+  width: 100%;
+  padding: 24rpx 40rpx calc(32rpx + env(safe-area-inset-bottom));
+  background: #fff;
+  border-radius: 32rpx 32rpx 0 0;
+}
+.sheet-title {
+  font-size: 30rpx;
+  font-weight: 650;
+}
+.sheet-close {
+  min-height: 88rpx;
+  padding: 20rpx 0 20rpx 40rpx;
+  color: #6f7783;
+}

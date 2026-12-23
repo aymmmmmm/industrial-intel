@@ -1,0 +1,18 @@
+<view class="page">
+  <input class="search" focus placeholder="文章、产品或机构" placeholder-style="color:#747c88" value="{{q}}" maxlength="200" confirm-type="search" bindinput="input" bindconfirm="submit" />
+  <block wx:if="{{submitted}}">
+    <page-state loading="{{loading}}" has-content="{{hasContent}}" error="{{error}}" gone="{{gone}}" auth-required="{{authRequired}}" bindretry="retry" />
+    <block wx:if="{{hasContent}}">
+      <view wx:if="{{!items.length}}" class="empty">没有找到“{{submitted}}”</view>
+      <view wx:else class="note">{{total}} 篇</view>
+      <article-item wx:for="{{items}}" wx:key="id" article="{{item}}" />
+      <button wx:if="{{items.length < total}}" class="more" bindtap="loadMore">{{pageLoading ? '正在加载…' : '加载更多'}}</button>
+    </block>
+  </block>
+  <block wx:elif="{{names.length}}">
+    <view class="note">机构和产品</view>
+    <view class="names">
+      <button wx:for="{{names}}" wx:key="*this" class="name" data-name="{{item}}" bindtap="pick">{{item}}</button>
+    </view>
+  </block>
+</view>

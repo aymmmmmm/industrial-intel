@@ -1,42 +1,8 @@
-<view class="stack"
-  ><view class="panel"
-    ><view class="h1">修改密码</view>
-    <view class="meta"
-      >{{required ? '首次登录需修改初始密码。' :
-      ''}}修改后，所有设备上的登录都会失效。</view
-    >
-    <view>当前密码</view
-    ><input
-      class="input"
-      password
-      value="{{current}}"
-      bindinput="current"
-      maxlength="256"
-    />
-    <view>新密码</view
-    ><input
-      class="input"
-      password
-      value="{{password}}"
-      bindinput="password"
-      maxlength="256"
-      placeholder="至少 12 个字符"
-    />
-    <view>确认新密码</view
-    ><input
-      class="input"
-      password
-      value="{{confirmation}}"
-      bindinput="confirmation"
-      maxlength="256"
-    />
-    <view wx:if="{{error}}" class="error">{{error}}</view
-    ><button
-      class="primary"
-      bindtap="submit"
-      disabled="{{busy || !current || !password || !confirmation}}"
-    >
-      {{busy ? '正在修改…' : '修改并重新登录'}}
-    </button></view
-  ></view
->
+<view class="page">
+  <view class="basis">{{required ? '首次登录需要修改初始密码。' : ''}}修改后，所有设备都要重新登录。</view>
+  <view class="field">当前密码<input class="input" password value="{{current}}" bindinput="current" maxlength="256" /></view>
+  <view class="field">新密码<input class="input" password value="{{password}}" bindinput="password" maxlength="256" placeholder="至少 12 个字符" /></view>
+  <view class="field">确认新密码<input class="input" password value="{{confirmation}}" bindinput="confirmation" maxlength="256" /></view>
+  <view wx:if="{{error}}" class="error">{{error}}</view>
+  <button class="wide" bindtap="submit" disabled="{{busy || !current || !password || !confirmation}}">{{busy ? '正在修改…' : '修改密码'}}</button>
+</view>

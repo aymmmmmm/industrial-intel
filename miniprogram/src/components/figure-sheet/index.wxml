@@ -1,0 +1,23 @@
+<bottom-sheet wx:if="{{figure}}" title="原文配图" bindclose="close">
+  <scroll-view scroll-y class="figure-body">
+    <block wx:if="{{preview && !failed}}">
+      <movable-area wx:if="{{svg}}" class="figure-viewer" scale-area>
+        <movable-view class="figure-paper" direction="all" scale scale-min="1" scale-max="5">
+          <image class="figure-paper" src="{{preview}}" mode="aspectFit" aria-label="{{figure.caption}}" binderror="imageError" />
+        </movable-view>
+      </movable-area>
+      <image wx:else class="figure-image" src="{{preview}}" mode="widthFix" aria-label="{{figure.caption}}" bindtap="zoom" binderror="imageError" />
+    </block>
+    <view wx:elif="{{failed}}" class="basis">原图加载失败</view>
+    <view class="note">{{figure.caption}}</view>
+    <view wx:if="{{showQr}}" class="figure-qr">
+      <view wx:if="{{qrFailed}}" class="basis">二维码加载失败</view>
+      <block wx:else>
+        <image class="figure-qr-image" src="{{qr}}" mode="aspectFit" show-menu-by-longpress binderror="qrError" aria-label="原文网页二维码" />
+        <view class="note">长按保存二维码，再用微信扫一扫从相册识别</view>
+      </block>
+    </view>
+  </scroll-view>
+  <button class="wide" data-url="{{figure.source_url}}" bindtap="copyImageSource">复制原图出处</button>
+  <button wx:if="{{qr}}" class="wide light" bindtap="toggleQr">{{showQr ? '收起二维码' : '原文二维码'}}</button>
+</bottom-sheet>

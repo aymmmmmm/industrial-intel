@@ -1,11 +1,11 @@
 {
-  "navigationBarTitleText": "文章详情",
+  "navigationBarTitleText": "文章",
   "usingComponents": {
     "page-state": "/components/page-state/index",
-    "article-card": "/components/article-card/index",
-    "content-section": "/components/content-section/index",
+    "content-blocks": "/components/content-blocks/index",
+    "article-diagram": "/components/article-diagram/index",
+    "source-photo": "/components/source-photo/index",
     "source-sheet": "/components/source-sheet/index",
-    "figure-reference": "/components/figure-reference/index",
-    "source-photo": "/components/source-photo/index"
+    "figure-sheet": "/components/figure-sheet/index"
   }
 }

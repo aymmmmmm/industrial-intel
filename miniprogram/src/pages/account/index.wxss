@@ -1,0 +1,7 @@
+.bind {
+  padding: 12rpx 0 12rpx 40rpx;
+  font-size: 30rpx;
+}
+.wide.logout {
+  margin-top: 56rpx;
+}

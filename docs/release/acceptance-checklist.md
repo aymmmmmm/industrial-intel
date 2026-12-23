@@ -15,9 +15,9 @@
 
 ## 开发者工具复查
 
-本机微信开发者工具完整编译后，在设备菜单依次选择 375、390、430 像素宽度，分别运行 `node scripts/wechat/verify-phone-layout.cjs 375`（将参数改为当前设备宽度）。脚本核对微信实际报告的宽度，使用 `data/miniprogram-review-credentials.json` 中的独立阅读账号与已发布 CATF 文章，检查四个页面、长文表格、来源弹层及未登录文章入口的登录返回。账号、文章必须已存在；脚本不会发布内容。
+本机微信开发者工具完整编译后，在设备菜单依次选择 375、390、430 像素宽度，分别运行 `node scripts/wechat/verify-pages.cjs artifacts/release-readiness/phone-宽度`。脚本以访客身份逐页打开、截图并检查横向溢出，会清空模拟器中的小程序本地数据，不会发布内容。
 
-输出位于 `artifacts/release-readiness/phone-宽度/`。该脚本验证模拟器和本地真实接口，不能代替手机系统键盘、跨手机分享与公网验收。
+该脚本验证模拟器和本地真实接口，不能代替手机系统键盘、跨手机分享与公网验收。
 
 ## 手机公网恢复后逐项验收
 
