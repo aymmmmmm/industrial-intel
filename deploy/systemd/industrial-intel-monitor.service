@@ -3,7 +3,7 @@ Description=Industrial Intel independent runtime monitor
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/ym/dev/industrial-intel/backend
-ExecStart=/home/ym/dev/industrial-intel/backend/.venv/bin/python /home/ym/dev/industrial-intel/scripts/monitor.py
+WorkingDirectory=@APP@
+ExecStart=@PYTHON@ @APP@/scripts/monitor.py
 TimeoutStartSec=90
 UMask=0077

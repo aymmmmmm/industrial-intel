@@ -44,9 +44,9 @@ journalctl --user -u industrial-intel-tunnel.service -n 30
 
 停止连接：`systemctl --user stop industrial-intel-tunnel.service`。恢复连接：`systemctl --user start industrial-intel-tunnel.service`。
 
-云服务器上的 nginx 配置修改后，先通过 `docker exec industrial-intel-gateway nginx -t` 检查，再通过 `docker exec industrial-intel-gateway nginx -s reload` 加载。镜像挂载文件只读，配置应在宿主机维护。
+云服务器上的 nginx 配置修改后，先通过 `docker exec industrial-intel-gateway nginx -t` 检查，再通过 `docker exec industrial-intel-gateway nginx -s reload` 加载。镜像挂载文件只读，配置应在宿主机维护。登录接口按来源地址限制为每分钟 10 次，规则在 `deploy/gateway/nginx-public.conf`，修改后需同步到云服务器。
 
-128 已启用用户服务退出登录后继续运行。API、采集、生成和调度已接入 systemd，原 `scripts/dev-services.py` 管理入口转交 systemd；API 异常退出自动恢复已验证。128 重启后的完整恢复尚未验收。每日备份和恢复验证见[服务托管与备份](service-operations.md)。
+128 已启用用户服务退出登录后继续运行。API、采集、生成和调度已接入 systemd；API 异常退出自动恢复已验证。128 重启后的完整恢复尚未验收。每日备份和恢复验证见[服务托管与备份](service-operations.md)。
 
 ## 实际验证结果
 

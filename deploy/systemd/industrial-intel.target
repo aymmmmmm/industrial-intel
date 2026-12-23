@@ -1,6 +1,0 @@
-[Unit]
-Description=Industrial Intel application
-Wants=industrial-intel-api.service industrial-intel-imports.service industrial-intel-generation.service industrial-intel-scheduler.service industrial-intel-infra.service
-
-[Install]
-WantedBy=default.target

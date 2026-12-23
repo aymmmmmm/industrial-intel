@@ -67,15 +67,15 @@ make generation-worker
 
 后台静态文件由接口服务提供。修改前端后重新运行 `make admin-build`；日常前端开发也可以在 `admin` 中运行 `npm run dev`，访问 `http://127.0.0.1:5179`，接口请求会代理到本地服务。
 
-当前 128 使用 systemd 托管。新环境安装托管服务可执行 `python3 scripts/install-services.py`，接管时会先停止旧调度并检查任务空闲。原管理入口在已托管环境中调用 systemd；未托管的开发环境仍使用本地进程：
+128 使用 systemd 托管，新环境执行 `python3 scripts/install-services.py` 安装：
 
 ```bash
-python3 scripts/dev-services.py start
-python3 scripts/dev-services.py status
-python3 scripts/dev-services.py stop
+systemctl --user start industrial-intel.target
+systemctl --user status 'industrial-intel-*' --no-pager
+systemctl --user stop industrial-intel.target
 ```
 
-托管服务日志通过 `journalctl --user -u industrial-intel-api.service` 等命令查看。未托管的开发环境仍写入 `data/logs/`。服务状态不代替数据库和实际接口结果，运维说明见[服务托管与备份](docs/service-operations.md)。
+开发环境分别执行 `make api`、`make worker`、`make generation-worker` 和 `make scheduler`。日志通过 `journalctl --user -u industrial-intel-api.service` 等命令查看。服务状态不代替数据库和实际接口结果，运维说明见[服务托管与备份](docs/service-operations.md)。
 
 首次构建后台应在接口进程启动前完成。生产部署时需另行配置 HTTPS、正式域名、`INTEL_COOKIE_SECURE=true` 与实际允许的来源地址，本批本机设置不能直接作为公网发布配置。
 

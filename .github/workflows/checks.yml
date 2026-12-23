@@ -43,7 +43,7 @@ jobs:
         run: uv sync --frozen
       - name: Static checks
         working-directory: backend
-        run: uv run --frozen ruff check app tests ../scripts/release_manifest.py ../scripts/verify_release_restore.py ../scripts/runtime_audit.py ../scripts/check_publication_digest.py ../scripts/observe_reader_delivery.py
+        run: uv run --frozen ruff check app tests ../scripts/release_manifest.py ../scripts/verify_release_restore.py ../scripts/runtime_audit.py ../scripts/check_publication_digest.py ../scripts/alerts.py ../scripts/release.py ../scripts/install-services.py ../scripts/offsite-backup.py
       - name: Isolated SQLite tests
         working-directory: backend
         run: uv run --frozen pytest -q --junitxml=../artifacts/ci/sqlite.xml

@@ -1,9 +1,0 @@
-[Unit]
-Description=Observe scheduled reading and public API visibility
-
-[Service]
-Type=oneshot
-WorkingDirectory=/home/ym/dev/industrial-intel/backend
-ExecStart=/home/ym/dev/industrial-intel/backend/.venv/bin/python /home/ym/dev/industrial-intel/scripts/observe_reader_delivery.py
-TimeoutStartSec=120
-UMask=0077

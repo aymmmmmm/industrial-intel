@@ -240,6 +240,9 @@ def main():
                     f"{'已启用' if schedule.enabled else '未启用'}；下次日报 {schedule.next_daily.astimezone(ZoneInfo('Asia/Shanghai')):%m-%d %H:%M}；下次周报 {schedule.next_weekly.astimezone(ZoneInfo('Asia/Shanghai')):%m-%d %H:%M}（北京时间）"
                     + (f"；{schedule.last_error}" if schedule.last_error else ""),
                 )
+            from app.operations_checks import content_checks
+
+            checks.extend(content_checks(db, now))
             day = (now + timedelta(hours=8)).date()
             budget = db.get(CollectionBudget, day)
             add(
@@ -321,13 +324,13 @@ def main():
     except Exception:
         offsite = None
         add("offsite", "异地备份", "unknown", "尚无传输结果")
-    add("recovery_key", "恢复密钥", "warning", "128 已保存；离线副本待本人另存")
+    spec = importlib.util.spec_from_file_location(
+        "offsite", ROOT / "scripts/offsite-backup.py"
+    )
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    add("recovery_key", "恢复密钥", *helper.recovery_key_status())
     try:
-        spec = importlib.util.spec_from_file_location(
-            "offsite", ROOT / "scripts/offsite-backup.py"
-        )
-        helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(helper)
         remote_path = (
             offsite["remote_path"] if offsite and offsite.get("success") else ""
         )
@@ -362,6 +365,16 @@ print(json.dumps({{'healthy':healthy,'disk':round(u.used/(u.used+u.free)*100,1),
         add("cloud", "云端监测", "unknown", "SSH 或远程状态读取失败，云端当前状态未知")
     public = public_health()
     add("public_https", "公网 HTTPS", public["status"], public["detail"])
+    from alerts import notify
+
+    checks.append(
+        notify(
+            checks,
+            now,
+            ROOT / "data/credentials/alert-webhook",
+            ROOT / "data/operations/alert-state.json",
+        )
+    )
     priorities = {"ok": 0, "warning": 1, "unknown": 2, "critical": 3}
     report = {
         "checked_at": now.isoformat(),

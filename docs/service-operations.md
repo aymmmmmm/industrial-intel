@@ -20,16 +20,15 @@
 
 当前生成使用 DeepSeek `deepseek-flash`、`low`。现有生成上限、工作日日报与周五周报设置不变。服务启动不会主动执行恢复重投或增加模型调用测试。
 
-切换前已确认采集与生成没有正在运行或等待执行的任务；先停止旧调度，再停止旧进程，启用新服务。旧进程管理入口检测托管标记后操作 systemd，避免另起一套进程。
-
 ```bash
-python3 scripts/dev-services.py status
-python3 scripts/dev-services.py stop
-python3 scripts/dev-services.py start
-journalctl --user -u industrial-intel-api.service -n 50
+systemctl --user start industrial-intel.target
+systemctl --user status 'industrial-intel-*' --no-pager
+systemctl --user stop industrial-intel.target
 ```
 
-停止应用不删除数据卷，也不停止独立的加密连接。新环境安装命令为 `python3 scripts/install-services.py`；需要已有依赖、`.env`、数据库和用户 systemd 会话。开机运行还要求该用户启用 linger。安装前应核对实际主机和当前任务状态。
+所有服务都从 `industrial-intel-runtime/current` 指向的代码快照运行；没有快照的新环境从安装目录运行。修改开发目录不影响线上服务。
+
+停止应用不删除数据卷，也不停止独立的加密连接。安装命令为 `python3 scripts/install-services.py`；需要已有依赖、`.env`、数据库和用户 systemd 会话。开机运行还要求该用户启用 linger。安装前应核对实际主机和当前任务状态。
 
 ## 备份范围与使用
 
@@ -51,7 +50,9 @@ TZ=Asia/Shanghai systemctl --user list-timers industrial-intel-backup.timer
 
 本机备份完成后，由 `scripts/offsite-backup.py` 用 age 公钥加密，复制到云端 `/home/ubuntu/industrial-intel-backups/`。远端文件按 600 保存，SHA256 验证通过才标记完成。失败时保留本机备份，systemd 任务显示失败；可单独重试 `python3 scripts/offsite-backup.py data/backups/备份目录`。
 
-128 恢复私钥为 `data/credentials/backup-recovery.agekey`（600）；云端不保存私钥。必须本人另存一份到独立的受控位置，才能应对 128 整机损坏。SSH/模型授权和 `.env` 不在业务备份内；重建服务还需要重新配置这些凭据。没有自动删除备份，保留期限待确定。
+128 恢复私钥为 `data/credentials/backup-recovery.agekey`（600）；云端不保存私钥。必须本人另存一份到独立的受控位置，才能应对 128 整机损坏。SSH/模型授权和 `.env` 不在业务备份内；重建服务还需要重新配置这些凭据。另存后执行 `python3 scripts/offsite-backup.py --confirm-recovery-key` 记录确认；更换备份公钥后需要重新确认。
+
+每次异地备份校验通过后清理过期备份：最近 7 天全部保留，更早的每周保留最新一份，共 8 周，本机与云端相同。本机加密副本只保留最新一份。最新备份在本机或云端缺失时不清理。执行 `python3 scripts/offsite-backup.py --list-expired` 可只查看将清理的备份。
 
 age 1.0.0 来自 Ubuntu 22.04 更新仓库的 `age` 包，解包安装到 `data/tools/age/`，不依赖系统 sudo。实际使用 `data/tools/age/usr/bin/age` 和 `age-keygen`。
 
@@ -77,7 +78,11 @@ systemctl --user list-timers industrial-intel-monitor.timer
 journalctl --user -u industrial-intel-monitor.service -n 30
 ```
 
-监测不会向微信或邮箱发送消息；API/数据库不可用时后台也可能不可访问，需要通过 SSH 查看监测文件。恢复私钥离线副本尚未交接，页面持续显示提醒。
+监测还检查日报是否连续没有内容、周报是否积压、模型账户是否可用、已发布文章的原文是否变化，以及下一年放假安排是否录入。
+
+异常通过钉钉或企业微信群机器人通知。把机器人地址写入 `data/credentials/alert-webhook`，权限设为 600，下一分钟生效；钉钉机器人的安全设置选择自定义关键词“工业情报”。异常持续 5 分钟后发送一次，恢复时再发送一次，严重异常每 24 小时重复提醒。未配置地址时只在后台显示。
+
+告警由 128 发出，128 整机断电或断网时无法发送。
 
 ## 已完成验证
 

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -62,7 +63,7 @@ def main():
                     shutil.copyfileobj(source, output)
         result = subprocess.run(
             [
-                str(ROOT / "backend/.venv/bin/python"),
+                sys.executable,
                 str(ROOT / "scripts/verify-backup.py"),
                 str(folder),
             ],
@@ -77,7 +78,6 @@ def main():
                 "downloaded_from_cloud": True,
                 "encrypted_backup": report["ciphertext"],
                 "checked_at": datetime.now(timezone.utc).isoformat(),
-                "recovery_key_offline_copy": "pending",
             }
         )
         path = ROOT / "artifacts/domain-pending/offsite-restore.json"
